@@ -2,6 +2,10 @@
 """
 America/New_York schedule gate for GitHub Actions.
 
+GitHub cron is UTC-only. This script decides run/skip in America/New_York
+so EDT (−4) and EST (−5) both keep the same Wall Street clock windows.
+Riyadh (Asia/Riyadh, UTC+3, no DST) tables: .github/NY_SCHEDULE_RIYADH.md
+
 Prefers canonical `signal/schedule.py` when present (Stage 1 PR).
 Falls back to an inlined copy of the same windows so this workflow PR
 can land on main before/without signal/.
