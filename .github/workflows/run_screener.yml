@@ -2,12 +2,10 @@ name: Options Screener Full Scan (every 15m market hours)
 
 on:
   schedule:
-    # أول ساعة بعد الافتتاح: كل 5 د (صيفاً 13:00–13:55 UTC ≈ 9:00–9:55 ET)
-    - cron: '*/5 13 * * 1-5'
-    # باقي الجلسة كل ربع ساعة (14:00–19:45 UTC ≈ 10:00 AM–3:45 PM ET)
-    - cron: '*/15 14-19 * * 1-5'
-    # رن إغلاق 20:00 UTC
-    - cron: '0 20 * * 1-5'
+    # Wide UTC grid covering 9:00 ET (EDT) through late session (EST).
+    # Exact slots enforced in America/New_York by .github/scripts/ny_schedule_gate.py
+    # (canonical windows: signal/schedule.py).
+    - cron: '*/5 13-22 * * 1-5'
   workflow_dispatch:
 
 concurrency:
@@ -32,22 +30,38 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: NY schedule gate (full_scan)
+        id: ny_gate
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "now_ny=workflow_dispatch" >> "$GITHUB_OUTPUT"
+            echo "Manual dispatch — bypass NY gate"
+          else
+            python .github/scripts/ny_schedule_gate.py --kind full_scan
+          fi
+
       - name: Install dependencies
+        if: steps.ny_gate.outputs.run == 'true'
         run: pip install -r requirements.txt
 
       - name: Run gate tests
+        if: steps.ny_gate.outputs.run == 'true'
         run: python -m unittest tests.test_gates tests.test_theta_eod tests.test_push_csv_changes -v
 
       - name: Run screener
+        if: steps.ny_gate.outputs.run == 'true'
         env:
           SCREENER_SOURCE: both
           FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
         run: python cheap_options_screener_v3.py
 
       - name: Run outcome tracker
+        if: steps.ny_gate.outputs.run == 'true'
         run: python outcome_tracker.py
 
       - name: Gemini advisor (BUY/WAIT notes only)
+        if: steps.ny_gate.outputs.run == 'true'
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
@@ -60,13 +74,19 @@ jobs:
           python gemini_advisor.py || echo "Gemini advisor soft-failed (continuing)"
 
       - name: Send Telegram notifications
+        if: steps.ny_gate.outputs.run == 'true'
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python telegram_notify.py
 
       - name: Commit results to repo
+        if: steps.ny_gate.outputs.run == 'true'
         run: |
           bash .github/scripts/push_csv_changes.sh \
             "Auto update: $(date -u '+%Y-%m-%d %H:%M UTC')" \
             options_v3_results.csv outcomes.csv telegram_sent.json options_rejected_log.csv
+
+      - name: Skipped outside America/New_York slot
+        if: steps.ny_gate.outputs.run != 'true'
+        run: echo "Skipping full scan — outside NY schedule (now_ny=${{ steps.ny_gate.outputs.now_ny }})"
