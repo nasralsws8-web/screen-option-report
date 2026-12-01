@@ -64,11 +64,19 @@ class TestRatios(unittest.TestCase):
             ratios_ok(), evaluation_time=date(2026, 11, 3)
         )
         self.assertEqual(st, ComplianceStatus.PASS)
-        self.assertLessEqual(metrics["debt_to_market_cap"], 0.33)
+        self.assertLessEqual(metrics["debt_to_market_cap"], 0.30)
 
     def test_fail_high_debt(self):
         st, reason, _ = screen_ratios(
             ratios_ok(total_debt=50.0), evaluation_time=date(2026, 11, 3)
+        )
+        self.assertEqual(st, ComplianceStatus.FAIL)
+        self.assertIn("debt_to_market_cap", reason)
+
+    def test_aaoifi_30pct_not_33pct(self):
+        """SS 21 §3/4/2 is 30%; 31% must fail (would wrongly pass under 33%)."""
+        st, reason, _ = screen_ratios(
+            ratios_ok(total_debt=31.0), evaluation_time=date(2026, 11, 3)
         )
         self.assertEqual(st, ComplianceStatus.FAIL)
         self.assertIn("debt_to_market_cap", reason)

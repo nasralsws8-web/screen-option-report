@@ -53,10 +53,11 @@ DISPUTED_ACTIVITIES = frozenset(
     }
 )
 
-# Common retail AAOIFI-style ratio ceilings (fraction, not percent).
-MAX_DEBT_TO_MARKET_CAP = 0.33
-MAX_INTEREST_BEARING_TO_MARKET_CAP = 0.33
-MAX_IMPERMISSIBLE_INCOME_RATIO = 0.05
+# AAOIFI Shari'ah Standard No. 21 (Financial Papers — Shares and Bonds), §3/4.
+# Ceilings are fractions (not percent). See signal/AAOIFI_RATIOS.md.
+MAX_DEBT_TO_MARKET_CAP = 0.30  # §3/4/2 interest-bearing debt / market cap
+MAX_INTEREST_BEARING_TO_MARKET_CAP = 0.30  # §3/4/3 interest-taking deposits / market cap
+MAX_IMPERMISSIBLE_INCOME_RATIO = 0.05  # §3/4/4 prohibited income / total income
 
 
 @dataclass(frozen=True)

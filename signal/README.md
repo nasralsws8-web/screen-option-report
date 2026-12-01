@@ -14,7 +14,9 @@ Owns `Stage1Signal` per the Project stage data contract.
 |------|------|
 | `schedule.py` | DST-aware NY scan slots |
 | `schedule_gate.py` | CLI / GITHUB_OUTPUT gate for Actions |
+| `NY_SCHEDULE_RIYADH.md` | DST explanation + Riyadh clock tables |
 | `aaoifi.py` | Activity → dated ratios → pass/fail/pending |
+| `AAOIFI_RATIOS.md` | Exact ratios + AAOIFI SS 21 clause cites |
 | `vwap_signal.py` | VWAP + volume (bars ≤ `signal_time` only) |
 | `pipeline.py` | `build_stage1_signal(...)` → Stage1Signal dict |
 | `envutil.py` | Load secrets from `.env` only |
