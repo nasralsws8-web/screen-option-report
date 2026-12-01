@@ -2,10 +2,14 @@ name: Options Screener Full Scan (every 15m market hours)
 
 on:
   schedule:
-    # Wide UTC grid covering 9:00 ET (EDT) through late session (EST).
-    # Exact slots enforced in America/New_York by .github/scripts/ny_schedule_gate.py
-    # (canonical windows: signal/schedule.py).
-    - cron: '*/5 13-22 * * 1-5'
+    # Native America/New_York cron (DST-aware since Mar 2026). Cadence only —
+    # optional soft gate checks session hours with late tolerance (never minute%N).
+    - cron: '*/5 9 * * 1-5'
+      timezone: America/New_York
+    - cron: '*/15 10-15 * * 1-5'
+      timezone: America/New_York
+    - cron: '0 16 * * 1-5'
+      timezone: America/New_York
   workflow_dispatch:
 
 concurrency:
@@ -30,7 +34,7 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: NY schedule gate (full_scan)
+      - name: NY session-hours soft gate (full_scan)
         id: ny_gate
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
@@ -87,6 +91,6 @@ jobs:
             "Auto update: $(date -u '+%Y-%m-%d %H:%M UTC')" \
             options_v3_results.csv outcomes.csv telegram_sent.json options_rejected_log.csv
 
-      - name: Skipped outside America/New_York slot
+      - name: Skipped outside America/New_York session hours
         if: steps.ny_gate.outputs.run != 'true'
-        run: echo "Skipping full scan — outside NY schedule (now_ny=${{ steps.ny_gate.outputs.now_ny }})"
+        run: echo "Skipping full scan — outside NY session hours (now_ny=${{ steps.ny_gate.outputs.now_ny }})"

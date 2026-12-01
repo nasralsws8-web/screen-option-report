@@ -2,11 +2,13 @@ name: Price Update (Every 5 min during market hours)
 
 # ملاحظة: GitHub Actions لا يضمن جدولة كل دقيقة (الحد العملي ≈ 5 دقائق).
 # لتحديث كل دقيقة ثابت: شغّل scripts/vps_minute_update.sh على VPS.
-# سوق الساعة: America/New_York عبر ny_schedule_gate.py (ليست UTC ثابتة).
+# سوق الساعة: cron بـ timezone America/New_York + بوابة ساعات جلسة متسامحة للتأخير.
 on:
   schedule:
-    # Wide UTC grid; NY gate keeps 10:00–16:00 ET every 5m (DST-safe).
-    - cron: '*/5 13-22 * * 1-5'
+    - cron: '*/5 10-15 * * 1-5'
+      timezone: America/New_York
+    - cron: '0 16 * * 1-5'
+      timezone: America/New_York
   workflow_dispatch:
 
 concurrency:
@@ -31,7 +33,7 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: NY schedule gate (price_update)
+      - name: NY session-hours soft gate (price_update)
         id: ny_gate
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
@@ -71,6 +73,6 @@ jobs:
             "Price update: $(date -u '+%Y-%m-%d %H:%M UTC')" \
             options_v3_results.csv outcomes.csv telegram_sent.json options_rejected_log.csv
 
-      - name: Skipped outside America/New_York slot
+      - name: Skipped outside America/New_York session hours
         if: steps.ny_gate.outputs.run != 'true'
-        run: echo "Skipping price update — outside NY schedule (now_ny=${{ steps.ny_gate.outputs.now_ny }})"
+        run: echo "Skipping price update — outside NY session hours (now_ny=${{ steps.ny_gate.outputs.now_ny }})"

@@ -2,8 +2,10 @@ name: EOD Outcome Tracker (After Market Close)
 
 on:
   schedule:
-    # Wide UTC window around 16:30/17:30 ET in both DST modes; NY gate picks exact times.
-    - cron: '*/30 20-22 * * 1-5'
+    - cron: '30 16 * * 1-5'
+      timezone: America/New_York
+    - cron: '30 17 * * 1-5'
+      timezone: America/New_York
   workflow_dispatch:
 
 concurrency:
@@ -28,7 +30,7 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: NY schedule gate (eod)
+      - name: NY session-hours soft gate (eod)
         id: ny_gate
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
@@ -75,6 +77,6 @@ jobs:
             "EOD outcomes: $(date -u '+%Y-%m-%d %H:%M UTC')" \
             outcomes.csv sessions/
 
-      - name: Skipped outside America/New_York EOD slot
+      - name: Skipped outside America/New_York EOD window
         if: steps.ny_gate.outputs.run != 'true'
-        run: echo "Skipping EOD — outside NY schedule (now_ny=${{ steps.ny_gate.outputs.now_ny }})"
+        run: echo "Skipping EOD — outside NY EOD window (now_ny=${{ steps.ny_gate.outputs.now_ny }})"
