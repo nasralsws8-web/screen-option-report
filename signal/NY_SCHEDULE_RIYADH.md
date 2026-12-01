@@ -1,12 +1,12 @@
 # جدول التشغيل: نيويورك → الرياض / NY schedule → Asia/Riyadh
 
-## كيف يتعامل مع التوقيت الصيفي؟ (GitHub = UTC فقط)
+## كيف يتعامل مع التوقيت الصيفي؟
 
-GitHub Actions **لا يدعم** `cron` بمنطقة `America/New_York`. الحل في PR #7:
+منذ مارس 2026 يدعم GitHub Actions الحقل `timezone` على كل `cron`. الحل في PR #7:
 
-1. **مشغّل UTC واسع:** `*/5 13-22 * * 1-5` (وEOD `*/30 20-22`) يغطي ساعات السوق في **الصيف والشتاء**.
-2. **بوابة القرار:** `.github/scripts/ny_schedule_gate.py` (أو `signal/schedule.py`) تحسب الوقت بـ `ZoneInfo("America/New_York")` فتعرف تلقائياً EDT (−4) أو EST (−5).
-3. النتيجة: فتح/إغلاق الجلسة يبقى على **ساعة وول ستريت**؛ الرياض تتحرّك ساعة عند تغيّر DST الأمريكي. الرياض نفسها **بدون DST** (`Asia/Riyadh` = UTC+3 دائماً).
+1. **Cron بـ `timezone: America/New_York`** — يُفسَّر التوقيت المحلي مع DST تلقائياً (لا تحويل UTC يدوي).
+2. **بوابة احتياطية اختيارية** (`signal/schedule.py` / `ny_schedule_gate.py`) تتحقق فقط من **ساعات الجلسة** مع سماحية تأخير ≤10 د — **بدون** شرط `minute % N == 0` (كان يلغي التشغيل عند تأخر Actions مثل 9:32 أو 10:18).
+3. الرياض (`Asia/Riyadh` = UTC+3 دائماً، بلا DST) تتحرّك ساعة عند تغيّر DST الأمريكي.
 
 | موسم نيويورك | إزاحة NY | فرق الرياض عن ET | الرياض = ET + ؟ |
 |--------------|----------|------------------|-----------------|
@@ -15,13 +15,13 @@ GitHub Actions **لا يدعم** `cron` بمنطقة `America/New_York`. الح�
 
 ## نوافذ ET (ثابتة على مدار السنة)
 
-| النوع | America/New_York |
-|------|------------------|
-| مسح كامل — أول ساعة | كل 5 د، 09:00–09:55 |
-| مسح كامل — باقي الجلسة | كل 15 د، 10:00–15:45 |
-| مسح كامل — إغلاق | 16:00 |
-| تحديث سعر | كل 5 د، 10:00–16:00 |
-| EOD | 16:30 و 17:30 |
+| النوع | America/New_York cron (مع timezone) | بوابة الجلسة |
+|------|-------------------------------------|--------------|
+| مسح كامل — أول ساعة | كل 5 د، 09:00–09:55 | 09:00–16:10 (سماحية) |
+| مسح كامل — باقي الجلسة | كل 15 د، 10:00–15:45 | نفس نافذة الجلسة |
+| مسح كامل — إغلاق | 16:00 | حتى 16:10 |
+| تحديث سعر | كل 5 د، 10:00–16:00 | 10:00–16:10 |
+| EOD | 16:30 و 17:30 | حتى +10 د بعد كل مرساة |
 
 ## أوقات الرياض (Asia/Riyadh)
 
@@ -47,4 +47,4 @@ GitHub Actions **لا يدعم** `cron` بمنطقة `America/New_York`. الح�
 
 ## English summary
 
-Actions cron stays UTC; the NY gate keeps slots pinned to US equity hours. Riyadh is always UTC+3, so clock labels shift **+1 hour later in winter** vs summer when reading the same ET windows.
+Use native `timezone: America/New_York` on cron. Soft gate = session hours + late tolerance only (never exact-minute alignment). Riyadh is always UTC+3, so labels shift **+1 hour later in winter** vs summer for the same ET windows.
