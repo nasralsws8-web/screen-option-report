@@ -1,22 +1,25 @@
 """
 America/New_York (DST-aware) scan schedule for Stage 1 / screener runs.
 
-GitHub Actions cron is UTC-only. Canonical market windows live here in ET.
-Workflows should trigger on a wide UTC grid, then call `should_run` (or
-`schedule_gate.py`) so winter/summer both stay aligned to NY time.
+Canonical market windows live here in ET. GitHub Actions should schedule with
+`timezone: America/New_York` (supported since March 2026). Any backup gate must
+only check **session hours** (with delay tolerance) — never exact minute grids.
+GitHub runners often start 1–10+ minutes late; `minute % N == 0` would cancel them.
 
 Does not widen BUY/execution gates — timing only.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 from enum import Enum
 from typing import Iterable
 from zoneinfo import ZoneInfo
 
 NY = ZoneInfo("America/New_York")
+
+# Allow Actions / VPS start delay after a nominal slot or session end.
+LATE_TOLERANCE_MINUTES = 10
 
 
 class ScanKind(str, Enum):
@@ -25,32 +28,17 @@ class ScanKind(str, Enum):
     EOD = "eod"
 
 
-@dataclass(frozen=True)
-class ScheduleWindow:
-    """Inclusive start, exclusive end, in America/New_York local clock."""
+# Nominal ET windows (cron cadence is owned by workflow timezone crons).
+FULL_SCAN_START = time(9, 0)
+FULL_SCAN_END = time(16, 0)  # includes close slot; + LATE_TOLERANCE after
 
-    start: time
-    end: time
-    every_minutes: int
-    label: str
+PRICE_UPDATE_START = time(10, 0)
+PRICE_UPDATE_END = time(16, 0)
 
+# EOD anchors: allow [anchor, anchor + LATE_TOLERANCE]
+EOD_ANCHORS = (time(16, 30), time(17, 30))
 
-# Intent (same as pre-DST cron, but pinned to ET):
-# - First hour after 9:00 ET: every 5 minutes
-# - 10:00–15:45 ET: every 15 minutes
-# - 16:00 ET: close / final full scan
-FULL_SCAN_WINDOWS: tuple[ScheduleWindow, ...] = (
-    ScheduleWindow(time(9, 0), time(10, 0), 5, "first_hour"),
-    ScheduleWindow(time(10, 0), time(16, 0), 15, "session"),
-)
-
-FULL_SCAN_CLOSE = time(16, 0)
-
-# Price updates: every 5 minutes from 10:00 through 16:00 ET (after first-hour full scans).
-PRICE_UPDATE_WINDOW = ScheduleWindow(time(10, 0), time(16, 1), 5, "price_update")
-
-# EOD outcome passes (existing workflow intent).
-EOD_TIMES = (time(16, 30), time(17, 30))
+GITHUB_NY_TIMEZONE = "America/New_York"
 
 
 def to_ny(now: datetime | None = None) -> datetime:
@@ -61,44 +49,69 @@ def to_ny(now: datetime | None = None) -> datetime:
     return now.astimezone(NY)
 
 
-def _on_grid(minute: int, every: int) -> bool:
-    return every > 0 and minute % every == 0
-
-
-def _in_window(local: datetime, window: ScheduleWindow) -> bool:
-    t = local.time().replace(second=0, microsecond=0)
-    if not (window.start <= t < window.end):
-        return False
-    return _on_grid(t.minute, window.every_minutes)
-
-
 def is_weekday(local: datetime) -> bool:
     return local.weekday() < 5
 
 
-def should_run_full_scan(now: datetime | None = None) -> bool:
+def _clock_minutes(t: time) -> int:
+    return t.hour * 60 + t.minute
+
+
+def _local_clock(local: datetime) -> time:
+    return local.time().replace(second=0, microsecond=0)
+
+
+def in_session_hours(
+    now: datetime | None,
+    start: time,
+    end: time,
+    *,
+    late_tolerance_minutes: int = LATE_TOLERANCE_MINUTES,
+) -> bool:
+    """
+    True if NY local time is in [start, end + late_tolerance] on a weekday.
+
+    No exact-minute alignment. A run scheduled for 10:15 that starts at 10:18
+    still passes when 10:18 is inside the session window.
+    """
     local = to_ny(now)
     if not is_weekday(local):
         return False
-    t = local.time().replace(second=0, microsecond=0)
-    if t == FULL_SCAN_CLOSE:
-        return True
-    return any(_in_window(local, w) for w in FULL_SCAN_WINDOWS)
+    mins = _clock_minutes(_local_clock(local))
+    start_m = _clock_minutes(start)
+    end_m = _clock_minutes(end) + max(0, int(late_tolerance_minutes))
+    return start_m <= mins <= end_m
+
+
+def _near_anchor(
+    now: datetime | None,
+    anchors: tuple[time, ...],
+    *,
+    late_tolerance_minutes: int = LATE_TOLERANCE_MINUTES,
+) -> bool:
+    """True if within [anchor, anchor + tolerance] for any anchor (weekday)."""
+    local = to_ny(now)
+    if not is_weekday(local):
+        return False
+    mins = _clock_minutes(_local_clock(local))
+    tol = max(0, int(late_tolerance_minutes))
+    for anchor in anchors:
+        a = _clock_minutes(anchor)
+        if a <= mins <= a + tol:
+            return True
+    return False
+
+
+def should_run_full_scan(now: datetime | None = None) -> bool:
+    return in_session_hours(now, FULL_SCAN_START, FULL_SCAN_END)
 
 
 def should_run_price_update(now: datetime | None = None) -> bool:
-    local = to_ny(now)
-    if not is_weekday(local):
-        return False
-    return _in_window(local, PRICE_UPDATE_WINDOW)
+    return in_session_hours(now, PRICE_UPDATE_START, PRICE_UPDATE_END)
 
 
 def should_run_eod(now: datetime | None = None) -> bool:
-    local = to_ny(now)
-    if not is_weekday(local):
-        return False
-    t = local.time().replace(second=0, microsecond=0)
-    return t in EOD_TIMES
+    return _near_anchor(now, EOD_ANCHORS)
 
 
 def should_run(kind: ScanKind | str, now: datetime | None = None) -> bool:
@@ -120,31 +133,35 @@ def describe(now: datetime | None = None) -> dict:
         "full_scan": should_run_full_scan(local),
         "price_update": should_run_price_update(local),
         "eod": should_run_eod(local),
+        "late_tolerance_minutes": LATE_TOLERANCE_MINUTES,
     }
 
 
-# Wide UTC trigger grid: covers 9:00 ET (EDT=13:00 UTC) through 17:30 ET (EST=22:30 UTC).
-# The NY gate above is the source of truth; cron alone must not decide market hours.
-GITHUB_UTC_CRON_BROAD_WEEKDAY_5MIN = "*/5 13-22 * * 1-5"
-
-
-def proposed_github_crons() -> dict[str, list[str]]:
-    """UTC cron lines that, paired with should_run(), stay DST-safe."""
+def proposed_github_crons() -> dict[str, list[dict[str, str]]]:
+    """Native NY-timezone cron entries for workflows (no UTC conversion)."""
+    tz = GITHUB_NY_TIMEZONE
     return {
-        "run_screener.yml": [GITHUB_UTC_CRON_BROAD_WEEKDAY_5MIN],
-        "price_update.yml": [GITHUB_UTC_CRON_BROAD_WEEKDAY_5MIN],
+        "run_screener.yml": [
+            {"cron": "*/5 9 * * 1-5", "timezone": tz},
+            {"cron": "*/15 10-15 * * 1-5", "timezone": tz},
+            {"cron": "0 16 * * 1-5", "timezone": tz},
+        ],
+        "price_update.yml": [
+            {"cron": "*/5 10-15 * * 1-5", "timezone": tz},
+            {"cron": "0 16 * * 1-5", "timezone": tz},
+        ],
         "eod_outcome.yml": [
-            # Fire near both EDT and EST wall-clock targets; gate keeps exact ET times.
-            "*/30 20-22 * * 1-5",
+            {"cron": "30 16 * * 1-5", "timezone": tz},
+            {"cron": "30 17 * * 1-5", "timezone": tz},
         ],
     }
 
 
-def iter_slots(
+def iter_session_minutes(
     day: datetime,
     kind: ScanKind | str,
 ) -> Iterable[datetime]:
-    """All NY slots for a calendar day (testing / docs). `day` may be any tz."""
+    """NY minutes in the day where the soft session gate would allow a run."""
     local_day = to_ny(day).replace(hour=0, minute=0, second=0, microsecond=0)
     k = ScanKind(kind)
     for minutes in range(0, 24 * 60):
