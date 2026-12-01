@@ -1,16 +1,14 @@
 #!/usr/bin/env python3
 """
-America/New_York schedule gate for GitHub Actions.
+America/New_York soft session-hours gate for GitHub Actions.
 
-GitHub cron is UTC-only. This script decides run/skip in America/New_York
-so EDT (−4) and EST (−5) both keep the same Wall Street clock windows.
-Riyadh (Asia/Riyadh, UTC+3, no DST) tables: .github/NY_SCHEDULE_RIYADH.md
+Prefer native workflow `timezone: America/New_York` on cron entries.
+This backup gate only checks weekday + session hours with late tolerance
+(default 10 minutes). It must NEVER require exact minute alignment —
+Actions often starts 1–10 minutes after the cron minute.
 
-Prefers canonical `signal/schedule.py` when present (Stage 1 PR).
-Falls back to an inlined copy of the same windows so this workflow PR
-can land on main before/without signal/.
-
-Keep fallback windows in sync with signal/schedule.py.
+Prefers canonical `signal/schedule.py` when present; otherwise uses the
+inlined session-hours fallback below.
 """
 
 from __future__ import annotations
@@ -23,6 +21,11 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 NY = ZoneInfo("America/New_York")
+LATE_TOLERANCE_MINUTES = 10
+
+
+def _clock_minutes(t: time) -> int:
+    return t.hour * 60 + t.minute
 
 
 def _fallback_should_run(kind: str, now: datetime | None) -> bool:
@@ -33,25 +36,20 @@ def _fallback_should_run(kind: str, now: datetime | None) -> bool:
         local = local.astimezone(NY)
     if local.weekday() >= 5:
         return False
-    t = local.time().replace(second=0, microsecond=0)
-
-    def on_grid(every: int) -> bool:
-        return every > 0 and t.minute % every == 0
+    mins = _clock_minutes(local.time().replace(second=0, microsecond=0))
+    tol = LATE_TOLERANCE_MINUTES
 
     if kind == "full_scan":
-        if t == time(16, 0):
-            return True
-        if time(9, 0) <= t < time(10, 0):
-            return on_grid(5)
-        if time(10, 0) <= t < time(16, 0):
-            return on_grid(15)
-        return False
+        # 09:00–16:00 ET + late tolerance (no minute%N)
+        return _clock_minutes(time(9, 0)) <= mins <= _clock_minutes(time(16, 0)) + tol
     if kind == "price_update":
-        if time(10, 0) <= t <= time(16, 0):
-            return on_grid(5)
-        return False
+        return _clock_minutes(time(10, 0)) <= mins <= _clock_minutes(time(16, 0)) + tol
     if kind == "eod":
-        return t in (time(16, 30), time(17, 30))
+        for anchor in (time(16, 30), time(17, 30)):
+            a = _clock_minutes(anchor)
+            if a <= mins <= a + tol:
+                return True
+        return False
     raise SystemExit(f"unknown kind: {kind}")
 
 
@@ -63,7 +61,7 @@ def should_run(kind: str, now: datetime | None = None) -> bool:
             from schedule import should_run as canonical  # type: ignore
 
             return bool(canonical(kind, now))
-        except Exception as exc:  # pragma: no cover - defensive
+        except Exception as exc:  # pragma: no cover
             print(f"warn: signal.schedule failed ({exc}); using fallback", file=sys.stderr)
     return _fallback_should_run(kind, now)
 
@@ -75,12 +73,15 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     now = datetime.fromisoformat(args.now) if args.now else None
     run = should_run(args.kind, now)
-    local = (now or datetime.now(NY))
+    local = now or datetime.now(NY)
     if local.tzinfo is None:
         local = local.replace(tzinfo=NY)
     else:
         local = local.astimezone(NY)
-    print(f"ny_schedule_gate kind={args.kind} run={str(run).lower()} now_ny={local.isoformat()}")
+    print(
+        f"ny_schedule_gate kind={args.kind} run={str(run).lower()} "
+        f"now_ny={local.isoformat()} late_tol={LATE_TOLERANCE_MINUTES}m"
+    )
     out = os.environ.get("GITHUB_OUTPUT")
     if out:
         with open(out, "a", encoding="utf-8") as fh:
