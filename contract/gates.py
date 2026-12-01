@@ -5,6 +5,10 @@ Order (first failure wins; no compensatory scoring):
   2. liquidity
   3. premium / price
   4. expiry
+
+TEMPORARY / TUNABLE thresholds live on ``GateLimits`` defaults in models.py.
+Keep current numbers until Stage 4 tracking data arrives; then retune from
+outcomes. Gate *logic* (hard fail, no compensatory scoring) stays fixed.
 """
 
 from __future__ import annotations

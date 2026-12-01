@@ -10,7 +10,9 @@ Any failed gate rejects that candidate with that `fail_reason`. No compensatory 
 
 ## Gates (order)
 
-| Gate | Default | fail_reason examples |
+Defaults below are **temporary starting values** (see `GateLimits` in `models.py`). Keep as-is until Stage 4 tracking data arrives; then retune. Gate logic stays hard pass/fail.
+
+| Gate | Default (temporary) | fail_reason examples |
 |---|---|---|
 | spread | `(ask−bid)/ask ≤ 10%` | `spread_too_wide`, `invalid_quote` |
 | liquidity | OI ≥ 500 (volume fallback if OI=0) | `liquidity_too_low` |
