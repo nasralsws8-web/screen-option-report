@@ -14,60 +14,39 @@ GitHub `on.schedule.cron` is **UTC-only**. Fix = wide UTC trigger + **NY gate** 
 | Price update | every 5 min, 10:00–16:00 |
 | EOD | 16:30 and 17:30 |
 
+## Applied as separate PR
+
+Live workflow edits are in **schedule-only PR** (not this Stage 1 PR):
+`.github/scripts/ny_schedule_gate.py` + updates to `run_screener.yml` / `price_update.yml` / `eod_outcome.yml`.
+
+That gate prefers `signal/schedule.py` when present; otherwise uses an inlined copy of the same windows. `workflow_dispatch` bypasses the gate.
+
 ## `run_screener.yml` — replace `on.schedule`
 
 ```yaml
 on:
   schedule:
     # Wide UTC grid covering 9:00 ET (EDT) through late EOD (EST).
-    # Exact slots enforced in America/New_York by signal/schedule_gate.py.
+    # Exact slots enforced in America/New_York by the NY gate script.
     - cron: '*/5 13-22 * * 1-5'
   workflow_dispatch:
 ```
 
-Add as the first job step after checkout/setup/deps (before tests/screener):
+Gate step (after checkout + setup-python):
 
 ```yaml
       - name: NY schedule gate (full_scan)
         id: ny_gate
-        run: python signal/schedule_gate.py --kind full_scan --github-output
-
-      - name: Skip outside America/New_York slots
-        if: steps.ny_gate.outputs.run != 'true'
-        run: echo "Skipping full scan — outside NY schedule slot" && exit 0
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            python .github/scripts/ny_schedule_gate.py --kind full_scan
+            # or: python signal/schedule_gate.py --kind full_scan --github-output
+          fi
 ```
 
-Wire subsequent heavy steps with:
-
-```yaml
-        if: steps.ny_gate.outputs.run == 'true'
-```
-
-(or early-exit the job via a dedicated skip job pattern). Preferred pattern — split:
-
-```yaml
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - run: pip install -r requirements.txt
-      - name: NY schedule gate (full_scan)
-        id: ny_gate
-        run: python signal/schedule_gate.py --kind full_scan --github-output
-      - name: Run gate tests
-        if: steps.ny_gate.outputs.run == 'true'
-        run: python -m unittest tests.test_gates tests.test_theta_eod tests.test_push_csv_changes -v
-      - name: Run screener
-        if: steps.ny_gate.outputs.run == 'true'
-        env:
-          SCREENER_SOURCE: both
-          FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
-        run: python cheap_options_screener_v3.py
-      # …same if: on outcome / telegram / commit steps…
-```
-
-> Note: gate script lives on branches that include `signal/`. Until the Stage 1 PR is merged, the schedule PR may either (a) stack on the Stage 1 branch, or (b) temporarily inline the same ZoneInfo check. Prefer stacking or merging Stage 1 first.
+Guard heavy steps with `if: steps.ny_gate.outputs.run == 'true'`.
 
 ## `price_update.yml` — replace `on.schedule`
 
