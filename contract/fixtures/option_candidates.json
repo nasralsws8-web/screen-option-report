@@ -1,0 +1,74 @@
+[
+  {
+    "underlying": "NVDA",
+    "option_symbol": "NVDA251121C00190000",
+    "right": "call",
+    "strike": 190,
+    "expiry": "2025-11-21",
+    "bid": 2.10,
+    "ask": 2.20,
+    "volume": 1200,
+    "open_interest": 5400,
+    "underlying_price": 188.5
+  },
+  {
+    "underlying": "NVDA",
+    "option_symbol": "NVDA251121C00195000",
+    "right": "call",
+    "strike": 195,
+    "expiry": "2025-11-21",
+    "bid": 1.00,
+    "ask": 1.40,
+    "volume": 80,
+    "open_interest": 200,
+    "underlying_price": 188.5
+  },
+  {
+    "underlying": "AAPL",
+    "option_symbol": "AAPL251121P00220000",
+    "right": "put",
+    "strike": 220,
+    "expiry": "2025-11-21",
+    "bid": 1.85,
+    "ask": 1.95,
+    "volume": 900,
+    "open_interest": 3200,
+    "underlying_price": 225.0
+  },
+  {
+    "underlying": "TSLA",
+    "option_symbol": "TSLA251115C00250000",
+    "right": "call",
+    "strike": 250,
+    "expiry": "2025-11-15",
+    "bid": 2.00,
+    "ask": 2.10,
+    "volume": 5000,
+    "open_interest": 8000,
+    "underlying_price": 248.0
+  },
+  {
+    "underlying": "TSLA",
+    "option_symbol": "TSLA251205C00250000",
+    "right": "call",
+    "strike": 250,
+    "expiry": "2025-12-05",
+    "bid": 2.40,
+    "ask": 2.55,
+    "volume": 400,
+    "open_interest": 1500,
+    "underlying_price": 248.0
+  },
+  {
+    "underlying": "META",
+    "option_symbol": "META251121C00500000",
+    "right": "call",
+    "strike": 500,
+    "expiry": "2025-11-21",
+    "bid": 2.00,
+    "ask": 2.15,
+    "volume": 700,
+    "open_interest": 2100,
+    "underlying_price": 490.0
+  }
+]
