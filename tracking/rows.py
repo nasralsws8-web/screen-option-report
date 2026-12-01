@@ -1,0 +1,138 @@
+"""Build a Stage4TrackingRow. No mid-spread fill is stored."""
+
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from tracking.trust import assess_prices
+
+MARKET_TZ = ZoneInfo("America/New_York")
+CLOSED_OUTCOMES = ("win", "loss", "expired")
+OPEN_OUTCOME = "open"
+
+
+def _stored_number(value):
+    """Keep a real number for the audit trail. Drop blanks and non-numbers."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number:
+        return None
+    return number
+
+
+def require_aware(stamp):
+    """ISO-8601 timestamp that carries a timezone offset."""
+    text = str(stamp or "").strip()
+    if not text:
+        raise ValueError("timestamp is required")
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError(f"invalid timestamp: {stamp}") from exc
+    if parsed.tzinfo is None:
+        raise ValueError("timestamp must include a timezone offset")
+    return parsed
+
+
+def _iso(moment):
+    return moment.astimezone(MARKET_TZ).isoformat(timespec="seconds")
+
+
+def option_return_pct(entry_ask, exit_bid):
+    """Long-option return from buying the ask and selling a later bid.
+
+    Returns None when either price is missing. Never uses the mid.
+    """
+    if entry_ask is None or exit_bid is None:
+        return None
+    entry = float(entry_ask)
+    exit_px = float(exit_bid)
+    if entry <= 0 or exit_px < 0:
+        return None
+    return (exit_px - entry) / entry * 100.0
+
+
+def build_row(
+    *,
+    signal_id,
+    signal_time,
+    spot,
+    bid,
+    ask,
+    premium_quality=None,
+    quality_note=None,
+    logged_at=None,
+):
+    """Return a new open tracking row."""
+    if not str(signal_id or "").strip():
+        raise ValueError("signal_id is required")
+    aware_signal = require_aware(signal_time)
+    if logged_at is None:
+        logged = datetime.now(MARKET_TZ)
+    else:
+        logged = require_aware(logged_at)
+    trusted, reason = assess_prices(
+        spot=spot,
+        bid=bid,
+        ask=ask,
+        premium_quality=premium_quality,
+        quality_note=quality_note,
+    )
+    return {
+        "signal_id": str(signal_id).strip(),
+        "signal_time": _iso(aware_signal),
+        "logged_at": _iso(logged),
+        "prices_trusted": bool(trusted),
+        "exclusion_reason": reason,
+        "spot_at_signal": _stored_number(spot),
+        "option_bid_at_signal": _stored_number(bid),
+        "option_ask_at_signal": _stored_number(ask),
+        "entry_reference": "ask",
+        "outcome": OPEN_OUTCOME,
+        "option_return_pct": None,
+        "observations": [],
+    }
+
+
+def apply_observation(row, *, observed_at, outcome=None, exit_bid=None, exit_spot=None):
+    """Append a follow-up. Entry prices on the row are not rewritten.
+
+    When exit_bid is present and the signal quote was trusted, the return
+    is ask-at-signal versus that later bid. A positive return is a win,
+    otherwise a loss, unless the caller marks the contract expired.
+    """
+    observed = require_aware(observed_at)
+    entry_ask = row.get("option_ask_at_signal")
+    ret = None
+    if row.get("prices_trusted") and exit_bid is not None:
+        ret = option_return_pct(entry_ask, exit_bid)
+
+    label = str(outcome or "").strip().lower() or None
+    if label == "expired":
+        final = "expired"
+    elif ret is not None:
+        final = "win" if ret > 0 else "loss"
+    elif label in CLOSED_OUTCOMES or label == OPEN_OUTCOME:
+        final = label
+    else:
+        final = row.get("outcome") or OPEN_OUTCOME
+
+    observation = {
+        "observed_at": _iso(observed),
+        "outcome": final,
+        "exit_bid": None if exit_bid is None else float(exit_bid),
+        "exit_spot": None if exit_spot is None else float(exit_spot),
+        "option_return_pct": ret,
+    }
+    history = list(row.get("observations") or [])
+    history.append(observation)
+    updated = dict(row)
+    updated["observations"] = history
+    updated["outcome"] = final
+    updated["option_return_pct"] = ret if ret is not None else row.get("option_return_pct")
+    if ret is None and final == OPEN_OUTCOME:
+        updated["option_return_pct"] = None
+    return updated
