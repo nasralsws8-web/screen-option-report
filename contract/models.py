@@ -226,15 +226,22 @@ class Stage2ContractResult:
 
 @dataclass(frozen=True)
 class GateLimits:
-    """Hard thresholds. Any miss rejects; no compensatory scoring."""
+    """Hard thresholds. Any miss rejects; no compensatory scoring.
 
-    max_spread_pct: float = 0.10
-    min_open_interest: float = 500.0
-    prem_min: float = 1.00
-    prem_max: float = 3.00
-    max_premium_to_price: float = 0.05
-    max_dte: int = 10
-    min_dte: int = 1
-    allow_zero_dte: bool = False
-    max_stock_price: float = 500.0
+    TEMPORARY / TUNABLE: these defaults mirror the legacy screener starting
+    values only. Keep them as-is until Stage 4 tracking outcomes accumulate;
+    then retune from measured pass rates and P&L — do not treat the numbers
+    below as permanent product policy.
+    """
+
+    # --- temporary defaults (retune after stage4 tracking data) ---
+    max_spread_pct: float = 0.10  # TEMP: starting ≤10% ask; retune post-stage4
+    min_open_interest: float = 500.0  # TEMP: starting OI floor; retune post-stage4
+    prem_min: float = 1.00  # TEMP: starting premium floor USD; retune post-stage4
+    prem_max: float = 3.00  # TEMP: starting premium cap USD; retune post-stage4
+    max_premium_to_price: float = 0.05  # TEMP: premium/spot ≤5%; retune post-stage4
+    max_dte: int = 10  # TEMP: starting DTE cap; retune post-stage4
+    min_dte: int = 1  # TEMP: reject same-day unless allow_zero_dte; retune post-stage4
+    allow_zero_dte: bool = False  # TEMP: 0DTE off until stage4 evidence says otherwise
+    max_stock_price: float = 500.0  # TEMP: underlying sanity cap; retune post-stage4
     extras: dict[str, Any] = field(default_factory=dict)
