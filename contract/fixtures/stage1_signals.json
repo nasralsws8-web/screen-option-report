@@ -1,0 +1,48 @@
+[
+  {
+    "signal_id": "NVDA:2025-11-15T10:15:00-05:00",
+    "symbol": "NVDA",
+    "signal": "long",
+    "strength": "B",
+    "signal_time": "2025-11-15T10:15:00-05:00",
+    "compliance_status": "pass",
+    "scan_run_id": "fixture-stage2-experimental"
+  },
+  {
+    "signal_id": "AAPL:2025-11-15T10:15:00-05:00",
+    "symbol": "AAPL",
+    "signal": "short",
+    "strength": "C",
+    "signal_time": "2025-11-15T10:15:00-05:00",
+    "compliance_status": "pass",
+    "scan_run_id": "fixture-stage2-experimental"
+  },
+  {
+    "signal_id": "TSLA:2025-11-15T10:15:00-05:00",
+    "symbol": "TSLA",
+    "signal": "long",
+    "strength": "A",
+    "signal_time": "2025-11-15T10:15:00-05:00",
+    "compliance_status": "pass",
+    "scan_run_id": "fixture-stage2-experimental"
+  },
+  {
+    "signal_id": "AMD:2025-11-15T10:15:00-05:00",
+    "symbol": "AMD",
+    "signal": "none",
+    "strength": "none",
+    "signal_time": "2025-11-15T10:15:00-05:00",
+    "compliance_status": "pass",
+    "scan_run_id": "fixture-stage2-experimental"
+  },
+  {
+    "signal_id": "META:2025-11-15T10:15:00-05:00",
+    "symbol": "META",
+    "signal": "long",
+    "strength": "none",
+    "signal_time": "2025-11-15T10:15:00-05:00",
+    "compliance_status": "pending",
+    "compliance_reason": "AAOIFI dispute — pending review",
+    "scan_run_id": "fixture-stage2-experimental"
+  }
+]
