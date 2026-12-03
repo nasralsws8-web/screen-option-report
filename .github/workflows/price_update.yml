@@ -2,11 +2,13 @@ name: Price Update (Every 5 min during market hours)
 
 # ملاحظة: GitHub Actions لا يضمن جدولة كل دقيقة (الحد العملي ≈ 5 دقائق).
 # لتحديث كل دقيقة ثابت: شغّل scripts/vps_minute_update.sh على VPS.
+# سوق الساعة: cron بـ timezone America/New_York + بوابة ساعات جلسة متسامحة للتأخير.
 on:
   schedule:
-    # بعد المسح الكامل 13:45 UTC — تحديث كل 5 دقائق حتى إغلاق السوق
-    - cron: '*/5 14-19 * * 1-5'
-    - cron: '0 20 * * 1-5'   # Final update at market close 4 PM ET
+    - cron: '*/5 10-15 * * 1-5'
+      timezone: America/New_York
+    - cron: '0 16 * * 1-5'
+      timezone: America/New_York
   workflow_dispatch:
 
 concurrency:
@@ -31,26 +33,46 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: NY session-hours soft gate (price_update)
+        id: ny_gate
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "now_ny=workflow_dispatch" >> "$GITHUB_OUTPUT"
+            echo "Manual dispatch — bypass NY gate"
+          else
+            python .github/scripts/ny_schedule_gate.py --kind price_update
+          fi
+
       - name: Install dependencies
+        if: steps.ny_gate.outputs.run == 'true'
         run: pip install -r requirements.txt
 
       - name: Run market scan (Finviz + manual)
+        if: steps.ny_gate.outputs.run == 'true'
         env:
           SCREENER_SOURCE: both
           FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
         run: python price_update.py
 
       - name: Run outcome tracker
+        if: steps.ny_gate.outputs.run == 'true'
         run: python outcome_tracker.py
 
       - name: Telegram (BUY + WAIT HOT/FIRE)
+        if: steps.ny_gate.outputs.run == 'true'
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python telegram_notify.py
 
       - name: Commit updated CSVs
+        if: steps.ny_gate.outputs.run == 'true'
         run: |
           bash .github/scripts/push_csv_changes.sh \
             "Price update: $(date -u '+%Y-%m-%d %H:%M UTC')" \
             options_v3_results.csv outcomes.csv telegram_sent.json options_rejected_log.csv
+
+      - name: Skipped outside America/New_York session hours
+        if: steps.ny_gate.outputs.run != 'true'
+        run: echo "Skipping price update — outside NY session hours (now_ny=${{ steps.ny_gate.outputs.now_ny }})"
