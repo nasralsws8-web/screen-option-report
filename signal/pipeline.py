@@ -14,6 +14,7 @@ from aaoifi import (
     screen_compliance,
 )
 from vwap_signal import (
+    OUTSIDE_SIGNAL_WINDOW,
     Bar,
     SignalSide,
     Strength,
@@ -113,6 +114,10 @@ def build_stage1_signal(
             base["stock_target_1r"] = targets[0]
             base["stock_target_2r"] = targets[1]
             base["stock_target_3r"] = targets[2]
-    notes = [compliance.reason, vw.notes]
-    base["notes"] = ";".join(n for n in notes if n)
+    if vw.notes == OUTSIDE_SIGNAL_WINDOW:
+        # Marker row only — do not mix with compliance prose.
+        base["notes"] = OUTSIDE_SIGNAL_WINDOW
+    else:
+        notes = [compliance.reason, vw.notes]
+        base["notes"] = ";".join(n for n in notes if n)
     return base

@@ -14,11 +14,15 @@ sys.path.insert(0, str(SIGNAL_DIR))
 from aaoifi import ActivityInput, FinancialRatios  # noqa: E402
 from pipeline import build_stage1_signal  # noqa: E402
 from vwap_signal import (  # noqa: E402
+    OUTSIDE_SIGNAL_WINDOW,
     Bar,
     SignalSide,
     bars_as_of,
+    compute_vwap,
+    is_opening_auction_bar,
     stock_r_distance,
     stock_targets_from_vwap,
+    volume_average_bars,
     vwap_volume_signal,
 )
 
@@ -93,6 +97,63 @@ class TestVwapVolume(unittest.TestCase):
         self.assertNotEqual(res.price, 200.0)
         if res.vwap is not None:
             self.assertLess(res.vwap, 150.0)
+
+    def test_session_vwap_uses_bars_before_lookback(self):
+        """Session VWAP includes early RTH bars that a rolling-20 window would drop."""
+        t0 = datetime(2026, 11, 3, 9, 30, tzinfo=NY)
+        bars = []
+        # First 25 bars at ~50; next 20 climb to ~100 — lookback-20 VWAP would ignore ~50.
+        for i in range(45):
+            px = 50.0 if i < 25 else 50.0 + (i - 24) * 2.5
+            bars.append(bar(t0 + timedelta(minutes=i), px, 1000.0, high=px + 0.1, low=px - 0.1))
+        sig_time = bars[-1].ts  # 10:14 ET — inside recommendation window
+        self.assertTrue(sig_time.hour == 10 and sig_time.minute == 14)
+        res = vwap_volume_signal(bars, sig_time, lookback=20, volume_confirm=1.0)
+        session_vwap = compute_vwap(bars)
+        self.assertIsNotNone(res.vwap)
+        self.assertIsNotNone(session_vwap)
+        self.assertAlmostEqual(res.vwap, round(session_vwap, 6))
+        lookback_vwap = compute_vwap(bars[-20:])
+        self.assertNotAlmostEqual(res.vwap, round(lookback_vwap, 6), places=2)
+
+    def test_outside_signal_window_no_actionable(self):
+        """After window end → outside_signal_window only (no fake long from auction vol)."""
+        t0 = datetime(2026, 11, 3, 9, 30, tzinfo=NY)
+        bars = []
+        for i in range(20):
+            px = 100.0 + i * 0.2
+            bars.append(bar(t0 + timedelta(minutes=i), px, 1000.0, high=px + 0.1, low=px - 0.1))
+        # Closing-auction spike at 15:59 — would be a long under old lookback VWAP+vol.
+        auction = datetime(2026, 11, 3, 15, 59, tzinfo=NY)
+        bars.append(bar(auction, 110.0, 50_000.0, high=110.5, low=109.5))
+        res = vwap_volume_signal(bars, auction, lookback=20, volume_confirm=1.0)
+        self.assertEqual(res.signal, SignalSide.NONE)
+        self.assertEqual(res.strength.value, "none")
+        self.assertEqual(res.notes, OUTSIDE_SIGNAL_WINDOW)
+        self.assertIsNone(res.vwap)
+        self.assertIsNone(res.volume_ratio)
+
+    def test_opening_auction_excluded_from_volume_average(self):
+        """09:30 ET bar must not enter the relative-volume average."""
+        t0 = datetime(2026, 11, 3, 9, 30, tzinfo=NY)
+        bars = []
+        for i in range(15):
+            # Opening auction: huge print; rest of morning: quiet 1000.
+            vol = 100_000.0 if i == 0 else 1000.0
+            px = 100.0 + i * 0.1
+            bars.append(bar(t0 + timedelta(minutes=i), px, vol, high=px + 0.1, low=px - 0.1))
+        self.assertTrue(is_opening_auction_bar(bars[0]))
+        prior = bars[:-1]
+        hist = volume_average_bars(prior, lookback=20)
+        self.assertFalse(any(is_opening_auction_bar(b) for b in hist))
+        self.assertEqual(len(hist), len(prior) - 1)
+        # Last bar boosted — confirm uses quiet avg (~1000), not open auction.
+        last = bars[-1]
+        bars[-1] = bar(last.ts, last.close + 1.0, 2500.0, high=last.close + 1.1, low=last.close)
+        res = vwap_volume_signal(bars, bars[-1].ts, lookback=20, volume_confirm=1.0)
+        self.assertIsNotNone(res.volume_ratio)
+        # If 09:30 were included, avg would be huge and ratio << 1.
+        self.assertGreater(res.volume_ratio, 1.5)
 
 
 class TestStockTargets(unittest.TestCase):

@@ -3,14 +3,37 @@ VWAP + volume signals for Stage 1.
 
 Uses only bars with timestamp <= signal_time (no look-ahead).
 Does not implement or widen existing BUY/execution gates in the legacy screener.
+
+Cutover (session VWAP): VWAP is cumulative from the RTH open through signal_time
+over the session-filtered bars the live orchestrator already supplies. Relative
+volume still uses a trailing lookback average, but excludes the 09:30 ET opening
+auction bar. Actionable long/short are not computed after the recommendation
+window ends (same window as the orchestrator: last new rec 15 minutes before
+that day's NYSE close, including early closes) — rows use notes
+``outside_signal_window`` instead.
 """
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
+from pathlib import Path
 from typing import Sequence
+
+# Repo root so Stage1 can reuse the orchestrator NYSE calendar without a package install.
+_ROOT = Path(__file__).resolve().parents[1]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from stage_pipeline.nyse_calendar import (  # noqa: E402
+    MARKET_TZ,
+    REGULAR_OPEN,
+    in_recommendation_window,
+)
+
+OUTSIDE_SIGNAL_WINDOW = "outside_signal_window"
 
 
 class SignalSide(str, Enum):
@@ -111,6 +134,26 @@ def grade_strength(abs_ext_pct: float, volume_ratio: float) -> Strength:
     return Strength.NONE
 
 
+def is_opening_auction_bar(bar: Bar) -> bool:
+    """True for the 09:30 ET RTH open bar (opening auction / first minute)."""
+    ts = _ensure_aware(bar.ts).astimezone(MARKET_TZ)
+    return ts.hour == REGULAR_OPEN.hour and ts.minute == REGULAR_OPEN.minute
+
+
+def volume_average_bars(
+    bars: Sequence[Bar],
+    *,
+    lookback: int,
+) -> list[Bar]:
+    """
+    Trailing bars for relative-volume average.
+
+    Uses the last `lookback` bars and drops the 09:30 ET opening auction bar.
+    """
+    window = list(bars[-lookback:]) if lookback > 0 else list(bars)
+    return [b for b in window if not is_opening_auction_bar(b)]
+
+
 def stock_r_distance(spot: float, vwap: float) -> float:
     """1R distance between spot and VWAP: |spot − vwap|."""
     return abs(float(spot) - float(vwap))
@@ -155,8 +198,22 @@ def vwap_volume_signal(
     short: price < VWAP and volume_ratio >= volume_confirm
     else none
 
-    VWAP/avg volume use the last `lookback` bars available at signal_time.
+    VWAP is session-cumulative over bars <= signal_time (RTH open → signal).
+    Relative volume averages the last `lookback` prior bars, excluding the
+    09:30 ET opening auction bar. Outside the recommendation window → none
+    with notes ``outside_signal_window`` (no actionable side).
     """
+    if not in_recommendation_window(signal_time):
+        return VwapVolumeResult(
+            signal=SignalSide.NONE,
+            strength=Strength.NONE,
+            vwap=None,
+            volume=None,
+            volume_ratio=None,
+            price=None,
+            notes=OUTSIDE_SIGNAL_WINDOW,
+        )
+
     available = bars_as_of(bars, signal_time)
     if len(available) < min_bars:
         return VwapVolumeResult(
@@ -169,13 +226,15 @@ def vwap_volume_signal(
             notes=f"insufficient_bars:{len(available)}<{min_bars}",
         )
 
-    window = available[-lookback:]
-    vwap = compute_vwap(window)
-    last = window[-1]
+    # Session VWAP: all bars from open through signal_time (caller supplies
+    # session-filtered bars; we only enforce <= signal_time here).
+    vwap = compute_vwap(available)
+    last = available[-1]
     price = float(last.close)
     vol = float(last.volume)
     # Average excludes the current bar when possible (avoids trivial self-confirm).
-    hist = window[:-1] if len(window) > 1 else window
+    prior = available[:-1] if len(available) > 1 else list(available)
+    hist = volume_average_bars(prior, lookback=lookback)
     avg = average_volume(hist)
     if vwap is None or avg is None or avg <= 0:
         return VwapVolumeResult(
