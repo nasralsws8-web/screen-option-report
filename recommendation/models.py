@@ -7,6 +7,8 @@ from typing import Any, Mapping, Optional, Sequence, Tuple
 
 
 GRADE_VALUES = frozenset({"A", "B", "C", "D"})
+# Stage-2-passed contracts only — never D.
+CONTRACT_QUALITY_VALUES = frozenset({"A", "B", "C"})
 
 
 @dataclass(frozen=True)
@@ -43,7 +45,7 @@ class Stage3Recommendation:
     def __post_init__(self) -> None:
         if self.final_grade not in GRADE_VALUES:
             raise ValueError(f"invalid final_grade: {self.final_grade}")
-        if self.contract_quality not in GRADE_VALUES:
+        if self.contract_quality not in CONTRACT_QUALITY_VALUES:
             raise ValueError(f"invalid contract_quality: {self.contract_quality}")
         if self.signal_strength not in GRADE_VALUES:
             raise ValueError(f"invalid signal_strength: {self.signal_strength}")

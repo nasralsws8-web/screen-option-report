@@ -23,22 +23,27 @@ Narrative / Claude explanation is **out of scope** for this package.
 `final_grade` = **weaker** of:
 
 1. Stage 1 signal `strength` (`A` > `B` > `C` > `D`)
-2. Stage 3 `contract_quality` (weaker of spread / liquidity / premium sub-grades)
+2. Stage 3 `contract_quality` (**A–C only** for Stage-2-passed contracts)
 
-No compensatory scoring: a strong signal cannot lift a weak contract (and vice versa).
+No compensatory scoring.
 
-## Plan (premium space)
+`contract_quality` sub-grades (spread / liquidity / premium) are scaled from Stage 2 `GateLimits` (`max_spread_pct`, `min_open_interest`, `prem_min`, `prem_max`). A passed contract never receives `D`.
 
-Aligned with Stage 4 `entry_reference=ask` (no mid-spread fill):
+## Plan (stock → premium)
 
-| Field | Rule (temporary defaults in `PlanLimits`) |
+Entry = option `ask` (Stage 4 alignment). Stop and targets are derived from Stage 1 stock levels so reward:risk **varies by opportunity**:
+
+| Stock input | Role |
 |---|---|
-| `entry` | option `ask` (USD per share) |
-| `stop_loss` | `entry × (1 − stop_fraction)` — default risk 50% of premium |
-| `targets` | TP1/TP2/TP3 at 1R / 2R / 3R above entry |
-| `reward_risk` | primary RR to TP1 (`(tp1 − entry) / (entry − stop)`) |
+| `spot` | Underlying at `signal_time` |
+| `stock_stop` | Structure / ATR stop on the stock |
+| `vwap` | Directional extension context |
 
-Defaults are temporary; retune after Stage 4 tracking data. Do not widen legacy BUY gates here.
+Premium stop scales by `|spot − stock_stop| / spot`. Targets mirror stock-risk multiples adjusted by `|spot − vwap|` so R:R is not fixed at 1.0.
+
+### Stage 1 gap (blocked)
+
+`Stage1Signal` today does **not** carry `spot` or `stock_stop` (`vwap` is optional only). Until Stage 1 emits those fields, `build_recommendation` raises `RecommendationError` listing the exact missing names. This package will **not** invent Stage 1 fields.
 
 ## Output fields
 
@@ -51,8 +56,10 @@ python3 -m recommendation
 python3 -m unittest discover -s recommendation/tests -v
 ```
 
+CI: `.github/workflows/stage_tests.yml` runs `contract/tests` and `recommendation/tests`.
+
 Secrets: none for fixture runs. Live sources must use `.env` only (never commit keys).
 
 ## Scope
 
-Touches only `recommendation/` (+ its tests). Does not modify `signal/`, `contract/`, `tracking/`, dashboard, or BUY gates.
+Primary surface is `recommendation/` (+ its tests). CI workflow wires stage test discovery. Does not modify `signal/`, `contract/` package logic, `tracking/`, dashboard, or BUY gates. Sharia lock stays on.
