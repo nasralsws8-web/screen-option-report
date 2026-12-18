@@ -46,13 +46,17 @@ def log_recommendation(
     logged_at=None,
     trading_active=False,
     inactive_reason=None,
-    yahoo_quote_time=None,
-    yahoo_quote_age_minutes=None,
+    stock_quote_time=None,
+    stock_quote_age_minutes=None,
+    option_last_trade_time=None,
+    option_last_trade_age_minutes=None,
+    option_last_trade_missing_reason=None,
 ):
     """Insert one open row. If signal_id already exists, return it unchanged.
 
     Logs every recommendation including sharia-inactive ones
     (``trading_active=False`` + ``inactive_reason``).
+    Stock and option Yahoo timestamps are separate fields.
     """
     rows = load_rows(path)
     for existing in rows:
@@ -69,8 +73,11 @@ def log_recommendation(
         logged_at=logged_at,
         trading_active=trading_active,
         inactive_reason=inactive_reason,
-        yahoo_quote_time=yahoo_quote_time,
-        yahoo_quote_age_minutes=yahoo_quote_age_minutes,
+        stock_quote_time=stock_quote_time,
+        stock_quote_age_minutes=stock_quote_age_minutes,
+        option_last_trade_time=option_last_trade_time,
+        option_last_trade_age_minutes=option_last_trade_age_minutes,
+        option_last_trade_missing_reason=option_last_trade_missing_reason,
     )
     rows.append(row)
     _write_rows(path, rows)

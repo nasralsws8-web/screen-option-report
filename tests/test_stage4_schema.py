@@ -38,13 +38,35 @@ class TestStage4TradingActive(unittest.TestCase):
             logged_at=WHEN,
             trading_active=False,
             inactive_reason="pending_sharia_specialist_ruling",
-            yahoo_quote_time=WHEN,
-            yahoo_quote_age_minutes=12.25,
+            stock_quote_time=WHEN,
+            stock_quote_age_minutes=12.25,
+            option_last_trade_time="2026-11-10T10:00:00-05:00",
+            option_last_trade_age_minutes=15.0,
         )
         self.assertFalse(row["trading_active"])
         self.assertEqual(row["inactive_reason"], "pending_sharia_specialist_ruling")
-        self.assertTrue(row["yahoo_quote_time"].endswith("-05:00"))
-        self.assertEqual(row["yahoo_quote_age_minutes"], 12.25)
+        self.assertTrue(row["stock_quote_time"].endswith("-05:00"))
+        self.assertEqual(row["stock_quote_age_minutes"], 12.25)
+        self.assertEqual(row["option_last_trade_age_minutes"], 15.0)
+        self.assertIsNone(row["option_last_trade_missing_reason"])
+
+    def test_missing_option_last_trade_keeps_none_with_reason(self):
+        row = build_row(
+            signal_id=SIGNAL,
+            signal_time=WHEN,
+            spot=190,
+            bid=2.1,
+            ask=2.2,
+            logged_at=WHEN,
+            trading_active=False,
+            inactive_reason="pending_sharia_specialist_ruling",
+            option_last_trade_time=None,
+            option_last_trade_age_minutes=None,
+            option_last_trade_missing_reason="lastTradeDate_missing",
+        )
+        self.assertIsNone(row["option_last_trade_time"])
+        self.assertIsNone(row["option_last_trade_age_minutes"])
+        self.assertEqual(row["option_last_trade_missing_reason"], "lastTradeDate_missing")
 
     def test_active_row_rejects_inactive_reason(self):
         with self.assertRaises(ValueError):
@@ -73,8 +95,10 @@ class TestStage4TradingActive(unittest.TestCase):
                 logged_at=WHEN,
                 trading_active=False,
                 inactive_reason="pending_sharia_specialist_ruling",
-                yahoo_quote_time=WHEN,
-                yahoo_quote_age_minutes=4,
+                stock_quote_time=WHEN,
+                stock_quote_age_minutes=4,
+                option_last_trade_time=WHEN,
+                option_last_trade_age_minutes=18.5,
             )
             self.assertFalse(row["trading_active"])
             self.assertEqual(row["inactive_reason"], "pending_sharia_specialist_ruling")
@@ -82,7 +106,8 @@ class TestStage4TradingActive(unittest.TestCase):
                 saved = json.loads(handle.read().strip())
             self.assertFalse(saved["trading_active"])
             self.assertEqual(saved["inactive_reason"], "pending_sharia_specialist_ruling")
-            self.assertEqual(saved["yahoo_quote_age_minutes"], 4.0)
+            self.assertEqual(saved["stock_quote_age_minutes"], 4.0)
+            self.assertEqual(saved["option_last_trade_age_minutes"], 18.5)
 
 
 if __name__ == "__main__":

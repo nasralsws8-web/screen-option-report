@@ -8,6 +8,8 @@ For each ticker in the locked universe:
 Does not modify cheap_options_screener_v3.py or overwrite options_v3_results.csv.
 Persists separate JSONL under signal/out, contract/out, recommendation/out, tracking/out.
 No Telegram.
+
+Stock quote time and option last-trade time are logged separately.
 """
 
 from __future__ import annotations
@@ -41,6 +43,7 @@ from spus import load_spus_snapshot  # noqa: E402
 from stage_pipeline.yahoo_fetch import (  # noqa: E402
     fetch_intraday_bars,
     fetch_option_candidates,
+    option_timing_from_candidates,
 )
 
 MARKET_TZ = ZoneInfo("America/New_York")
@@ -133,17 +136,17 @@ def run_pipeline(
             time.sleep(delay_between)
 
         bars = []
-        timing = None
+        stock_timing = None
         spot = None
         if fetch_market:
             try:
-                bars, timing, spot = fetch_intraday_bars(sym, now=when)
+                bars, stock_timing, spot = fetch_intraday_bars(sym, now=when)
             except Exception as exc:
                 logger.warning("bar fetch failed %s: %s", sym, exc)
-                bars, timing, spot = [], None, None
+                bars, stock_timing, spot = [], None, None
 
-        yahoo_ts = timing.quote_time if timing else None
-        yahoo_age = timing.age_minutes if timing else None
+        stock_ts = stock_timing.quote_time if stock_timing else None
+        stock_age = stock_timing.age_minutes if stock_timing else None
 
         signal = build_live_stage1_signal(
             symbol=sym,
@@ -151,8 +154,8 @@ def run_pipeline(
             bars=bars,
             spus=spus,
             scan_run_id=run_id,
-            yahoo_quote_time=yahoo_ts,
-            yahoo_quote_age_minutes=yahoo_age,
+            stock_quote_time=stock_ts,
+            stock_quote_age_minutes=stock_age,
         )
         _append_jsonl(signal_path, signal)
         summary["counts"]["signals"] += 1
@@ -170,7 +173,7 @@ def run_pipeline(
             "signal"
         ) in ("long", "short"):
             try:
-                candidates, _ = fetch_option_candidates(
+                candidates = fetch_option_candidates(
                     sym,
                     underlying_price=spot if spot is not None else signal.get("spot"),
                     now=when,
@@ -180,10 +183,17 @@ def run_pipeline(
                 candidates = []
 
         # Always emit a Stage2 row when Stage1 exists (fail fast if not actionable).
+        # Extra candidate fields (option last-trade) are ignored by Stage2 gates.
         stage2 = select_contract(signal, candidates)
         stage2_dict = stage2.to_dict()
-        if timing is not None:
-            stage2_dict.update(timing.as_dict())
+        if stock_timing is not None:
+            stage2_dict.update(stock_timing.as_dict())
+        if stage2.passed and stage2.contract is not None:
+            stage2_dict.update(
+                option_timing_from_candidates(
+                    candidates, stage2.contract.option_symbol
+                )
+            )
         stage2_dict["scan_run_id"] = run_id
         _append_jsonl(contract_path, stage2_dict)
         if stage2.passed:
@@ -199,9 +209,13 @@ def run_pipeline(
                 summary["symbols"].append(symbol_report)
                 continue
 
+            opt_timing = option_timing_from_candidates(
+                candidates, rec.option_symbol
+            )
             rec_dict = rec.to_dict()
-            if timing is not None:
-                rec_dict.update(timing.as_dict())
+            if stock_timing is not None:
+                rec_dict.update(stock_timing.as_dict())
+            rec_dict.update(opt_timing)
             rec_dict["scan_run_id"] = run_id
             # Sharia lock: force inactive logging even if constant flipped by mistake.
             if not trading_is_active():
@@ -227,13 +241,20 @@ def run_pipeline(
                     if not trading_is_active()
                     else rec.inactive_reason
                 ),
-                yahoo_quote_time=(
-                    timing.quote_time.isoformat(timespec="seconds")
-                    if timing is not None
+                stock_quote_time=(
+                    stock_timing.quote_time.isoformat(timespec="seconds")
+                    if stock_timing is not None
                     else None
                 ),
-                yahoo_quote_age_minutes=(
-                    timing.age_minutes if timing is not None else None
+                stock_quote_age_minutes=(
+                    stock_timing.age_minutes if stock_timing is not None else None
+                ),
+                option_last_trade_time=opt_timing.get("option_last_trade_time"),
+                option_last_trade_age_minutes=opt_timing.get(
+                    "option_last_trade_age_minutes"
+                ),
+                option_last_trade_missing_reason=opt_timing.get(
+                    "option_last_trade_missing_reason"
                 ),
             )
             if row:

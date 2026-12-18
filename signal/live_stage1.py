@@ -49,10 +49,13 @@ def build_live_stage1_signal(
     scan_run_id: str | None = None,
     lookback: int = 20,
     volume_confirm: float = 1.0,
-    yahoo_quote_time: Optional[datetime] = None,
-    yahoo_quote_age_minutes: Optional[float] = None,
+    stock_quote_time: Optional[datetime] = None,
+    stock_quote_age_minutes: Optional[float] = None,
 ) -> dict[str, Any]:
-    """Emit one Stage1Signal dict with SPUS list metadata on every row."""
+    """Emit one Stage1Signal dict with SPUS list metadata on every row.
+
+    Stock quote timing is separate from option last-trade timing (Stage 2+).
+    """
     sym = symbol.upper().strip()
     st = format_signal_time(signal_time)
     status, reason = spus.membership(sym)
@@ -65,10 +68,10 @@ def build_live_stage1_signal(
     }
     if scan_run_id:
         base["scan_run_id"] = scan_run_id
-    if yahoo_quote_time is not None:
-        base["yahoo_quote_time"] = format_signal_time(yahoo_quote_time)
-    if yahoo_quote_age_minutes is not None:
-        base["yahoo_quote_age_minutes"] = round(float(yahoo_quote_age_minutes), 2)
+    if stock_quote_time is not None:
+        base["stock_quote_time"] = format_signal_time(stock_quote_time)
+    if stock_quote_age_minutes is not None:
+        base["stock_quote_age_minutes"] = round(float(stock_quote_age_minutes), 2)
 
     if status != "pass":
         base["compliance_reason"] = reason

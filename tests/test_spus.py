@@ -149,14 +149,14 @@ class TestLiveStage1(unittest.TestCase):
             signal_time=when,
             bars=_bars(when),
             spus=snap,
-            yahoo_quote_time=when,
-            yahoo_quote_age_minutes=3.5,
+            stock_quote_time=when,
+            stock_quote_age_minutes=3.5,
         )
         self.assertEqual(signal["compliance_status"], "pass")
         self.assertEqual(signal["list_source"], "SPUS")
         self.assertEqual(signal["list_as_of_date"], "2026-12-18")
         self.assertIn(PROVISIONAL_PASS_REASON, signal["notes"])
-        self.assertEqual(signal["yahoo_quote_age_minutes"], 3.5)
+        self.assertEqual(signal["stock_quote_age_minutes"], 3.5)
         self.assertIn("spot", signal)
 
     def test_off_list_fail_reason_code(self):

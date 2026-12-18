@@ -54,6 +54,7 @@ jobs:
           python -m unittest \
             tests.test_spus \
             tests.test_stage4_schema \
+            tests.test_yahoo_option_timing \
             tests.test_pipeline_orchestrator \
             tests.test_tracking \
             tests.test_signal_vwap_pipeline \

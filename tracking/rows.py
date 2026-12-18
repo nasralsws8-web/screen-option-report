@@ -69,13 +69,16 @@ def build_row(
     logged_at=None,
     trading_active=False,
     inactive_reason=None,
-    yahoo_quote_time=None,
-    yahoo_quote_age_minutes=None,
+    stock_quote_time=None,
+    stock_quote_age_minutes=None,
+    option_last_trade_time=None,
+    option_last_trade_age_minutes=None,
+    option_last_trade_missing_reason=None,
 ):
     """Return a new open tracking row.
 
     Schema additions (no calculation change): ``trading_active``,
-    ``inactive_reason``, and Yahoo quote timestamp / age in minutes.
+    ``inactive_reason``, and separate stock vs option Yahoo timestamps.
     While options are sharia-locked, callers must pass trading_active=False
     with inactive_reason from Stage 3.
     """
@@ -119,10 +122,26 @@ def build_row(
         "trading_active": active,
         "inactive_reason": hold_reason,
     }
-    if yahoo_quote_time is not None:
-        row["yahoo_quote_time"] = _iso(require_aware(yahoo_quote_time))
-    if yahoo_quote_age_minutes is not None:
-        row["yahoo_quote_age_minutes"] = round(float(yahoo_quote_age_minutes), 2)
+    if stock_quote_time is not None:
+        row["stock_quote_time"] = _iso(require_aware(stock_quote_time))
+    if stock_quote_age_minutes is not None:
+        row["stock_quote_age_minutes"] = round(float(stock_quote_age_minutes), 2)
+    # Option last-trade: allow explicit None + reason (never invent wall-clock).
+    if option_last_trade_time is not None:
+        row["option_last_trade_time"] = _iso(require_aware(option_last_trade_time))
+        row["option_last_trade_age_minutes"] = (
+            None
+            if option_last_trade_age_minutes is None
+            else round(float(option_last_trade_age_minutes), 2)
+        )
+        row["option_last_trade_missing_reason"] = None
+    else:
+        row["option_last_trade_time"] = None
+        row["option_last_trade_age_minutes"] = None
+        if option_last_trade_missing_reason is not None:
+            row["option_last_trade_missing_reason"] = str(
+                option_last_trade_missing_reason
+            )
     return row
 
 

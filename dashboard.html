@@ -2753,18 +2753,34 @@ async function loadExperimentalPipeline(force) {
       html += `<div class="empty-buy">لا توصيات بعد — شغّل workflow: Experimental Stage Pipeline</div>`;
     } else {
       html += `<table class="exp-table"><thead><tr>
-        <th>الرمز</th><th>العقد</th><th>الدرجة</th><th>دخول</th><th>نشط؟</th><th>سبب القفل</th><th>وقت Yahoo</th><th>عمر (د)</th>
+        <th>الرمز</th><th>العقد</th><th>الدرجة</th><th>دخول</th>
+        <th>stop_distance%</th><th>وقف سهم</th><th>هدف 1R</th><th>هدف 2R</th><th>هدف 3R</th>
+        <th>نشط؟</th><th>سبب القفل</th>
+        <th>وقت سهم</th><th>عمر سهم (د)</th><th>عمر صفقة خيار (د)</th>
       </tr></thead><tbody>`;
       recRows.forEach(r => {
+        const stopPct = (r.stop_distance_pct != null && !isNaN(Number(r.stop_distance_pct)))
+          ? (Number(r.stop_distance_pct) * 100).toFixed(2) + '%'
+          : '—';
+        const tps = Array.isArray(r.targets) ? r.targets : [];
+        const optAge = r.option_last_trade_age_minutes != null
+          ? r.option_last_trade_age_minutes
+          : (r.option_last_trade_missing_reason || '—');
         html += `<tr>
           <td>${r.symbol || '—'}</td>
           <td>${r.option_symbol || '—'}</td>
           <td>${r.final_grade || '—'}</td>
           <td>${r.entry != null ? r.entry : '—'}</td>
+          <td>${stopPct}</td>
+          <td>${r.stop_loss != null ? r.stop_loss : '—'}</td>
+          <td>${tps[0] != null ? tps[0] : '—'}</td>
+          <td>${tps[1] != null ? tps[1] : '—'}</td>
+          <td>${tps[2] != null ? tps[2] : '—'}</td>
           <td class="exp-lock">${r.trading_active === true ? 'true' : 'false'}</td>
           <td>${r.inactive_reason || '—'}</td>
-          <td>${r.yahoo_quote_time || '—'}</td>
-          <td>${r.yahoo_quote_age_minutes != null ? r.yahoo_quote_age_minutes : '—'}</td>
+          <td>${r.stock_quote_time || '—'}</td>
+          <td>${r.stock_quote_age_minutes != null ? r.stock_quote_age_minutes : '—'}</td>
+          <td>${optAge}</td>
         </tr>`;
       });
       html += `</tbody></table>`;

@@ -3,6 +3,9 @@ Yahoo / yfinance fetch helpers for the experimental stage pipeline.
 
 Same free approach as cheap_options_screener_v3.py (history + option_chain),
 but lives outside that file — do not edit the legacy screener.
+
+Stock bar time and option last-trade time are tracked separately.
+Never substitute wall-clock / run time for a missing option lastTradeDate.
 """
 
 from __future__ import annotations
@@ -17,6 +20,9 @@ from zoneinfo import ZoneInfo
 
 MARKET_TZ = ZoneInfo("America/New_York")
 logger = logging.getLogger(__name__)
+
+REASON_LAST_TRADE_MISSING = "lastTradeDate_missing"
+REASON_LAST_TRADE_UNPARSEABLE = "lastTradeDate_unparseable"
 
 _SIGNAL_DIR = Path(__file__).resolve().parents[1] / "signal"
 if str(_SIGNAL_DIR) not in sys.path:
@@ -57,17 +63,17 @@ def _yf():
 
 @dataclass(frozen=True)
 class QuoteTiming:
-    """Yahoo bar/quote timestamp and age vs a reference instant."""
+    """Stock (underlying) bar/quote timestamp and age vs a reference instant."""
 
     quote_time: datetime
     age_minutes: float
 
     def as_dict(self) -> dict[str, Any]:
         return {
-            "yahoo_quote_time": self.quote_time.astimezone(MARKET_TZ).isoformat(
+            "stock_quote_time": self.quote_time.astimezone(MARKET_TZ).isoformat(
                 timespec="seconds"
             ),
-            "yahoo_quote_age_minutes": round(float(self.age_minutes), 2),
+            "stock_quote_age_minutes": round(float(self.age_minutes), 2),
         }
 
 
@@ -84,6 +90,73 @@ def quote_age_minutes(quote_time: datetime, now: Optional[datetime] = None) -> f
     return max(0.0, (ref_u - qt).total_seconds() / 60.0)
 
 
+def parse_option_last_trade(
+    raw: Any,
+    *,
+    now: Optional[datetime] = None,
+) -> tuple[Optional[str], Optional[float], Optional[str]]:
+    """
+    Parse Yahoo option ``lastTradeDate`` into ISO time + age minutes.
+
+    Returns (option_last_trade_time, option_last_trade_age_minutes, missing_reason).
+    When lastTradeDate is absent/unusable → times are None with a clear reason.
+    Never substitutes wall-clock / run time.
+    """
+    if raw is None:
+        return None, None, REASON_LAST_TRADE_MISSING
+    # pandas / numpy NaT
+    try:
+        if raw != raw:  # NaN
+            return None, None, REASON_LAST_TRADE_MISSING
+    except Exception:
+        pass
+    try:
+        import pandas as pd
+
+        if isinstance(raw, pd.Timestamp):
+            if pd.isna(raw):
+                return None, None, REASON_LAST_TRADE_MISSING
+            ts = raw.to_pydatetime()
+        else:
+            ts = None
+    except ImportError:
+        ts = None
+
+    if ts is None:
+        if hasattr(raw, "to_pydatetime"):
+            try:
+                ts = raw.to_pydatetime()
+            except Exception:
+                ts = None
+        elif isinstance(raw, datetime):
+            ts = raw
+        elif isinstance(raw, (int, float)):
+            # Yahoo sometimes exposes unix seconds.
+            try:
+                epoch = float(raw)
+                if epoch > 1e12:  # ms
+                    epoch /= 1000.0
+                ts = datetime.fromtimestamp(epoch, tz=timezone.utc)
+            except (OverflowError, OSError, ValueError):
+                ts = None
+        else:
+            text = str(raw).strip()
+            if not text or text.lower() in {"nan", "nat", "none", "null"}:
+                return None, None, REASON_LAST_TRADE_MISSING
+            try:
+                ts = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            except ValueError:
+                return None, None, REASON_LAST_TRADE_UNPARSEABLE
+
+    if ts is None:
+        return None, None, REASON_LAST_TRADE_UNPARSEABLE
+
+    aware = _ensure_aware(ts)
+    iso = aware.astimezone(MARKET_TZ).isoformat(timespec="seconds")
+    age = round(quote_age_minutes(aware, now=now), 2)
+    return iso, age, None
+
+
 def fetch_intraday_bars(
     symbol: str,
     *,
@@ -95,7 +168,7 @@ def fetch_intraday_bars(
     """
     Fetch intraday OHLCV bars.
 
-    Returns (bars, quote_timing, last_close).
+    Returns (bars, stock_quote_timing, last_close).
     """
     from vwap_signal import Bar  # noqa: WPS433 — signal/ on sys.path
 
@@ -139,6 +212,23 @@ def _row_num(row, *keys: str) -> Optional[float]:
     return None
 
 
+def _row_get(row, *keys: str) -> Any:
+    for key in keys:
+        if hasattr(row, "get"):
+            if key in row:
+                return row.get(key)
+        try:
+            if key in row.index:
+                return row[key]
+        except Exception:
+            pass
+        try:
+            return row[key]
+        except Exception:
+            continue
+    return None
+
+
 def option_candidates_from_chain(
     symbol: str,
     chain_calls,
@@ -146,8 +236,13 @@ def option_candidates_from_chain(
     *,
     underlying_price: Optional[float],
     expiry: str,
+    now: Optional[datetime] = None,
 ) -> list[dict[str, Any]]:
-    """Convert Yahoo call/put frames for one expiry into Stage2 candidate dicts."""
+    """Convert Yahoo call/put frames for one expiry into Stage2 candidate dicts.
+
+    Each candidate carries option last-trade timing from ``lastTradeDate``
+    (separate from stock quote time). Missing lastTradeDate → None + reason.
+    """
     out: list[dict[str, Any]] = []
     sym = symbol.upper().strip()
     for right, frame in (("call", chain_calls), ("put", chain_puts)):
@@ -176,20 +271,26 @@ def option_candidates_from_chain(
                     f"{int(strike * 1000):08d}"
                 )
             )
-            out.append(
-                {
-                    "underlying": sym,
-                    "option_symbol": opt_sym,
-                    "right": right,
-                    "strike": float(strike),
-                    "expiry": str(expiry)[:10],
-                    "bid": float(bid),
-                    "ask": float(ask),
-                    "volume": _row_num(row, "volume", "Volume"),
-                    "open_interest": _row_num(row, "openInterest", "open_interest"),
-                    "underlying_price": underlying_price,
-                }
+            last_raw = _row_get(row, "lastTradeDate", "lastTradeDate")
+            opt_time, opt_age, opt_reason = parse_option_last_trade(
+                last_raw, now=now
             )
+            cand = {
+                "underlying": sym,
+                "option_symbol": opt_sym,
+                "right": right,
+                "strike": float(strike),
+                "expiry": str(expiry)[:10],
+                "bid": float(bid),
+                "ask": float(ask),
+                "volume": _row_num(row, "volume", "Volume"),
+                "open_interest": _row_num(row, "openInterest", "open_interest"),
+                "underlying_price": underlying_price,
+                "option_last_trade_time": opt_time,
+                "option_last_trade_age_minutes": opt_age,
+                "option_last_trade_missing_reason": opt_reason,
+            }
+            out.append(cand)
     return out
 
 
@@ -202,14 +303,18 @@ def fetch_option_candidates(
     now: Optional[datetime] = None,
     session=None,
     max_expiries: int = 4,
-) -> tuple[list[dict[str, Any]], Optional[QuoteTiming]]:
-    """Fetch near-dated Yahoo option chains as Stage2 candidate dicts."""
+) -> list[dict[str, Any]]:
+    """Fetch near-dated Yahoo option chains as Stage2 candidate dicts.
+
+    Does not invent a chain-level quote clock. Option timing lives on each
+    candidate via ``lastTradeDate`` (see ``option_candidates_from_chain``).
+    """
     yt = _yf().Ticker(symbol.upper().strip(), session=session or _yf_session())
     try:
         expiries: Sequence[str] = tuple(yt.options or ())
     except Exception as exc:
         logger.warning("options list failed for %s: %s", symbol, exc)
-        return [], None
+        return []
 
     ref = (now or datetime.now(MARKET_TZ)).astimezone(MARKET_TZ).date()
     chosen: list[str] = []
@@ -225,7 +330,6 @@ def fetch_option_candidates(
             break
 
     candidates: list[dict[str, Any]] = []
-    quote_timing: Optional[QuoteTiming] = None
     for exp in chosen:
         try:
             chain = yt.option_chain(exp)
@@ -238,12 +342,32 @@ def fetch_option_candidates(
             getattr(chain, "puts", None),
             underlying_price=underlying_price,
             expiry=exp,
+            now=now,
         )
         candidates.extend(batch)
-        if quote_timing is None:
-            fetched = now or datetime.now(MARKET_TZ)
-            quote_timing = QuoteTiming(
-                quote_time=_ensure_aware(fetched),
-                age_minutes=0.0,
-            )
-    return candidates, quote_timing
+    return candidates
+
+
+def option_timing_from_candidates(
+    candidates: Sequence[dict[str, Any]],
+    option_symbol: Optional[str],
+) -> dict[str, Any]:
+    """Pull option last-trade timing for a selected OCC symbol from candidates."""
+    empty = {
+        "option_last_trade_time": None,
+        "option_last_trade_age_minutes": None,
+        "option_last_trade_missing_reason": "selected_candidate_timing_unavailable",
+    }
+    if not option_symbol:
+        return empty
+    want = str(option_symbol)
+    for cand in candidates:
+        if str(cand.get("option_symbol") or "") != want:
+            continue
+        reason = cand.get("option_last_trade_missing_reason")
+        return {
+            "option_last_trade_time": cand.get("option_last_trade_time"),
+            "option_last_trade_age_minutes": cand.get("option_last_trade_age_minutes"),
+            "option_last_trade_missing_reason": reason,
+        }
+    return empty
