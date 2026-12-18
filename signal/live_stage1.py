@@ -18,6 +18,7 @@ from spus import (
     attach_list_metadata,
 )
 from vwap_signal import (
+    OUTSIDE_SIGNAL_WINDOW,
     Bar,
     SignalSide,
     Strength,
@@ -112,7 +113,10 @@ def build_live_stage1_signal(
             base["stock_target_1r"] = targets[0]
             base["stock_target_2r"] = targets[1]
             base["stock_target_3r"] = targets[2]
-    base["notes"] = ";".join(
-        n for n in (PROVISIONAL_PASS_REASON, vw.notes) if n
-    )
+    if vw.notes == OUTSIDE_SIGNAL_WINDOW:
+        base["notes"] = OUTSIDE_SIGNAL_WINDOW
+    else:
+        base["notes"] = ";".join(
+            n for n in (PROVISIONAL_PASS_REASON, vw.notes) if n
+        )
     return attach_list_metadata(base, spus)
