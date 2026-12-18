@@ -90,20 +90,30 @@ def _parse_aware(raw: Any) -> Optional[datetime]:
         return None
 
 
+def _floor_minute(ts: datetime) -> datetime:
+    aware = _ensure_aware(ts)
+    return aware.replace(second=0, microsecond=0)
+
+
 def bars_since(
     bars: Sequence[Any],
     *,
     since: Optional[datetime],
     until: datetime,
+    inclusive_start: bool = False,
 ) -> list:
-    """Bars with since < ts <= until (inclusive end, exclusive start)."""
+    """Bars in (since, until] by default; [since, until] when inclusive_start."""
     end = _ensure_aware(until)
     start = _ensure_aware(since) if since is not None else None
     out = []
     for b in bars:
         ts = _ensure_aware(b.ts)
-        if start is not None and ts <= start:
-            continue
+        if start is not None:
+            if inclusive_start:
+                if ts < start:
+                    continue
+            elif ts <= start:
+                continue
         if ts > end:
             continue
         out.append(b)
@@ -111,13 +121,24 @@ def bars_since(
     return out
 
 
-def follow_up_since_ts(tracking_row: dict[str, Any], rec: dict[str, Any]) -> Optional[datetime]:
-    """Last observation time, else recommendation / signal time."""
-    history = list(tracking_row.get("observations") or [])
-    if history:
-        parsed = _parse_aware(history[-1].get("observed_at"))
+def follow_up_scan_cursor(
+    tracking_row: dict[str, Any],
+    rec: dict[str, Any],
+) -> tuple[Optional[datetime], bool]:
+    """Return (cursor_ts, inclusive_start) for the next bar scan.
+
+    Prefer ``last_bar_scanned_ts`` (exclusive). First follow-up uses the
+    signal-minute bar itself (inclusive floor of signal/rec time).
+    """
+    parsed = _parse_aware(tracking_row.get("last_bar_scanned_ts"))
+    if parsed is not None:
+        return parsed, False
+
+    for obs in reversed(list(tracking_row.get("observations") or [])):
+        parsed = _parse_aware(obs.get("last_bar_scanned_ts"))
         if parsed is not None:
-            return parsed
+            return parsed, False
+
     for raw in (
         rec.get("signal_time"),
         tracking_row.get("signal_time"),
@@ -125,8 +146,14 @@ def follow_up_since_ts(tracking_row: dict[str, Any], rec: dict[str, Any]) -> Opt
     ):
         parsed = _parse_aware(raw)
         if parsed is not None:
-            return parsed
-    return None
+            return _floor_minute(parsed), True
+    return None, True
+
+
+# Back-compat name used by older call sites / tests.
+def follow_up_since_ts(tracking_row: dict[str, Any], rec: dict[str, Any]) -> Optional[datetime]:
+    cursor, _inclusive = follow_up_scan_cursor(tracking_row, rec)
+    return cursor
 
 
 def compute_max_r_reached(
@@ -134,8 +161,15 @@ def compute_max_r_reached(
     side: str,
     bars: Sequence[Any],
     targets: Sequence[Any],
+    through_ts: Optional[datetime] = None,
+    skip_targets_on_through_bar: bool = False,
 ) -> int:
-    """Highest R target touched by highs (long) or lows (short): 0–3."""
+    """Highest R target touched by highs (long) or lows (short): 0–3.
+
+    When ``through_ts`` is set, only bars at or before that stamp count.
+    When ``skip_targets_on_through_bar`` (loss close), the close bar itself
+    does not contribute any target hits.
+    """
     side_l = (side or "").lower()
     levels: list[Optional[float]] = []
     for i in range(3):
@@ -147,8 +181,18 @@ def compute_max_r_reached(
         else:
             levels.append(None)
 
+    limit = _ensure_aware(through_ts) if through_ts is not None else None
     best = 0
     for bar in bars:
+        ts = _ensure_aware(bar.ts)
+        if limit is not None and ts > limit:
+            continue
+        if (
+            skip_targets_on_through_bar
+            and limit is not None
+            and ts == limit
+        ):
+            continue
         high = float(bar.high)
         low = float(bar.low)
         if side_l == "long":
@@ -277,8 +321,13 @@ def follow_up_open_recommendations(
         spot = None
         try:
             all_bars, _timing, spot = fetch_intraday_bars(sym, now=now)
-            since = follow_up_since_ts(row, rec)
-            bars = bars_since(all_bars, since=since, until=now)
+            cursor, inclusive = follow_up_scan_cursor(row, rec)
+            bars = bars_since(
+                all_bars,
+                since=cursor,
+                until=now,
+                inclusive_start=inclusive,
+            )
         except Exception as exc:
             logger.warning("follow-up bars %s: %s", sym, exc)
 
@@ -288,14 +337,6 @@ def follow_up_open_recommendations(
         except Exception as exc:
             logger.warning("follow-up option %s: %s", opt, exc)
 
-        window_max_r = compute_max_r_reached(side=side, bars=bars, targets=targets)
-        prev_max = row.get("max_r_reached")
-        try:
-            prev_i = int(prev_max) if prev_max is not None else 0
-        except (TypeError, ValueError):
-            prev_i = 0
-        max_r = max(prev_i, window_max_r)
-
         outcome_hint, close_reason, hit_bar_ts = decide_close_from_bars(
             side=side,
             bars=bars,
@@ -304,6 +345,27 @@ def follow_up_open_recommendations(
             expiry=_parse_expiry(expiry),
             now=now,
         )
+
+        skip_close_targets = outcome_hint == "loss" and hit_bar_ts is not None
+        window_max_r = compute_max_r_reached(
+            side=side,
+            bars=bars,
+            targets=targets,
+            through_ts=hit_bar_ts,
+            skip_targets_on_through_bar=skip_close_targets,
+        )
+        prev_max = row.get("max_r_reached")
+        try:
+            prev_i = int(prev_max) if prev_max is not None else 0
+        except (TypeError, ValueError):
+            prev_i = 0
+        max_r = max(prev_i, window_max_r)
+
+        last_scanned = None
+        if bars:
+            last_scanned = _ensure_aware(bars[-1].ts)
+        elif row.get("last_bar_scanned_ts"):
+            last_scanned = _parse_aware(row.get("last_bar_scanned_ts"))
 
         try:
             updated = update_outcome(
@@ -320,6 +382,11 @@ def follow_up_open_recommendations(
                     if hit_bar_ts is not None
                     else None
                 ),
+                last_bar_scanned_ts=(
+                    last_scanned.astimezone(MARKET_TZ).isoformat(timespec="seconds")
+                    if last_scanned is not None
+                    else None
+                ),
             )
             summary["followed"] += 1
             if updated.get("outcome") != OPEN:
@@ -333,6 +400,7 @@ def follow_up_open_recommendations(
                     "close_reason": close_reason,
                     "max_r_reached": max_r,
                     "level_hit_at": updated.get("level_hit_at"),
+                    "last_bar_scanned_ts": updated.get("last_bar_scanned_ts"),
                     "bars_scanned": len(bars),
                 }
             )

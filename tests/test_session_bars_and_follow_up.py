@@ -14,9 +14,11 @@ sys.path.insert(0, str(SIGNAL_DIR))
 from vwap_signal import Bar  # noqa: E402
 
 from stage_pipeline.follow_up import (  # noqa: E402
+    bars_since,
     compute_max_r_reached,
     decide_close,
     decide_close_from_bars,
+    follow_up_scan_cursor,
 )
 from stage_pipeline.yahoo_fetch import filter_session_complete_bars  # noqa: E402
 from stage_pipeline.run_stages import in_recommendation_window  # noqa: E402
@@ -172,6 +174,110 @@ class TestDecideCloseFromBars(unittest.TestCase):
         self.assertEqual(
             compute_max_r_reached(side="long", bars=bars, targets=[102.0, 104.0, 106.0]),
             2,
+        )
+
+    def test_observation_minute_bar_not_skipped_after_incomplete_drop(self):
+        """Repro: obs 10:30:20 dropped incomplete 10:30; later run must still see stop."""
+        stop = 98.0
+        target_3r = 110.0
+        # First follow-up at 10:30:20 — only completed bars through 10:29.
+        first_now = datetime(2026, 12, 18, 10, 30, 20, tzinfo=NY)
+        early_bars = [
+            _bar(10, 28, close=100.0, high=100.2, low=99.8),
+            _bar(10, 29, close=100.0, high=100.1, low=99.9),
+        ]
+        signal_time = datetime(2026, 12, 18, 10, 20, 5, tzinfo=NY)
+        cursor, inclusive = follow_up_scan_cursor(
+            {"signal_time": signal_time.isoformat()},
+            {"signal_time": signal_time.isoformat()},
+        )
+        scanned = bars_since(
+            early_bars, since=cursor, until=first_now, inclusive_start=inclusive
+        )
+        self.assertEqual([b.ts.minute for b in scanned], [28, 29])
+        last_scanned = scanned[-1].ts  # 10:29 — persisted as last_bar_scanned_ts
+
+        # Later run: 10:30 completed (stop) then 10:40 hits 3R.
+        later_now = datetime(2026, 12, 18, 10, 45, 0, tzinfo=NY)
+        later_bars = early_bars + [
+            _bar(10, 30, close=97.5, high=99.0, low=97.0),  # stop
+            _bar(10, 40, close=111.0, high=111.5, low=110.0),  # 3R after stop
+        ]
+        cursor2, inclusive2 = follow_up_scan_cursor(
+            {"last_bar_scanned_ts": last_scanned.isoformat()},
+            {"signal_time": signal_time.isoformat()},
+        )
+        self.assertFalse(inclusive2)
+        window = bars_since(
+            later_bars, since=cursor2, until=later_now, inclusive_start=inclusive2
+        )
+        self.assertEqual(
+            [(b.ts.hour, b.ts.minute) for b in window],
+            [(10, 30), (10, 40)],
+        )
+        out, reason, hit_ts = decide_close_from_bars(
+            side="long",
+            bars=window,
+            stop_loss=stop,
+            target_3r=target_3r,
+            expiry=None,
+            now=later_now,
+        )
+        self.assertEqual(out, "loss")
+        self.assertEqual(reason, "stock_stop")
+        self.assertEqual(hit_ts, window[0].ts)
+
+        # Old bug: exclusive since observed_at 10:30:20 would skip the 10:30 bar → win.
+        buggy = bars_since(
+            later_bars,
+            since=first_now,
+            until=later_now,
+            inclusive_start=False,
+        )
+        bad_out, bad_reason, _ = decide_close_from_bars(
+            side="long",
+            bars=buggy,
+            stop_loss=stop,
+            target_3r=target_3r,
+            expiry=None,
+            now=later_now,
+        )
+        self.assertEqual(bad_out, "win")
+        self.assertEqual(bad_reason, "stock_target_3r")
+
+    def test_max_r_capped_at_loss_close_bar_ignores_later_3r(self):
+        """Repro: stop 10:30 then 3R at 10:40 → loss; max_r must not become 3."""
+        now = datetime(2026, 12, 18, 10, 45, 0, tzinfo=NY)
+        targets = [102.0, 104.0, 110.0]
+        bars = [
+            _bar(10, 20, close=100.0, high=100.5, low=99.5),
+            _bar(10, 25, close=102.0, high=102.5, low=101.5),  # 1R before stop
+            _bar(10, 30, close=97.5, high=99.0, low=97.0),  # stop (loss close)
+            _bar(10, 40, close=111.0, high=111.5, low=110.0),  # 3R after close
+        ]
+        out, reason, hit_ts = decide_close_from_bars(
+            side="long",
+            bars=bars,
+            stop_loss=98.0,
+            target_3r=110.0,
+            expiry=None,
+            now=now,
+        )
+        self.assertEqual(out, "loss")
+        self.assertEqual(reason, "stock_stop")
+        self.assertEqual(hit_ts, bars[2].ts)
+        max_r = compute_max_r_reached(
+            side="long",
+            bars=bars,
+            targets=targets,
+            through_ts=hit_ts,
+            skip_targets_on_through_bar=True,
+        )
+        self.assertEqual(max_r, 1)
+        # Uncapped (old bug) would report 3 from the 10:40 bar.
+        self.assertEqual(
+            compute_max_r_reached(side="long", bars=bars, targets=targets),
+            3,
         )
 
 
