@@ -19,7 +19,7 @@ import json
 import logging
 import sys
 import time
-from datetime import datetime, time as dt_time
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable, Optional, Sequence
 from zoneinfo import ZoneInfo
@@ -43,6 +43,10 @@ from spus import MIN_EQUITY_TICKERS, load_spus_snapshot  # noqa: E402
 from stage_pipeline.follow_up import (  # noqa: E402
     follow_up_open_recommendations,
     open_keys_by_symbol_direction,
+)
+from stage_pipeline.nyse_calendar import (  # noqa: E402
+    in_recommendation_window,
+    should_run_follow_up,
 )
 from stage_pipeline.yahoo_fetch import (  # noqa: E402
     fetch_intraday_bars,
@@ -73,8 +77,6 @@ OUT_CONTRACT = ROOT / "contract" / "out" / "contracts.jsonl"
 OUT_RECOMMENDATION = ROOT / "recommendation" / "out" / "recommendations.jsonl"
 OUT_TRACKING = ROOT / "tracking" / "out" / "tracking.jsonl"
 
-REC_WINDOW_START = dt_time(9, 35)
-REC_WINDOW_END = dt_time(15, 45)
 MAX_STOCK_QUOTE_AGE_MINUTES = 20.0
 
 
@@ -87,11 +89,6 @@ def _append_jsonl(path: Path, row: dict[str, Any]) -> None:
 
 def _now_ny() -> datetime:
     return datetime.now(MARKET_TZ)
-
-
-def in_recommendation_window(when: datetime) -> bool:
-    t = when.astimezone(MARKET_TZ).time()
-    return REC_WINDOW_START <= t <= REC_WINDOW_END
 
 
 def run_pipeline(
@@ -153,7 +150,7 @@ def run_pipeline(
         "follow_up": None,
     }
 
-    if follow_up and fetch_market:
+    if follow_up and fetch_market and should_run_follow_up(when):
         fu = follow_up_open_recommendations(
             tracking_path=Path(tracking_path),
             recommendation_path=Path(recommendation_path),
@@ -163,6 +160,8 @@ def run_pipeline(
         summary["follow_up"] = fu
         summary["counts"]["follow_up"] = fu.get("followed", 0)
         summary["counts"]["closed"] = fu.get("closed", 0)
+    elif follow_up and not should_run_follow_up(when):
+        summary["follow_up"] = {"skipped": "non_trading_day"}
 
     open_keys = open_keys_by_symbol_direction(
         Path(tracking_path), Path(recommendation_path)

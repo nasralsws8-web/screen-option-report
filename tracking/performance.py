@@ -1,9 +1,11 @@
 """Performance on trusted, closed rows only.
 
+Primary result is the stock-level ``outcome`` plus ``max_r_reached``.
+``option_return_pct`` is approximate (bid often recorded after the stock
+level hit); see ``exit_price_delayed``.
+
 Untrusted rows stay in the log with exclusion_reason and are counted
-apart from the return median. The median is the headline figure because
-a few bad marks in the unsupervised month pulled the mean far from the
-typical contract.
+apart from the medians.
 """
 
 import statistics
@@ -38,23 +40,45 @@ def summarize(rows):
         if outcome not in CLOSED_OUTCOMES:
             trusted_open += 1
             continue
-        ret = row.get("option_return_pct")
-        if ret is None:
-            closed_without_return += 1
-            continue
         trusted_closed.append(row)
+        if row.get("option_return_pct") is None:
+            closed_without_return += 1
 
-    returns = [float(row["option_return_pct"]) for row in trusted_closed]
-    wins = sum(1 for value in returns if value > 0)
-    losses = sum(1 for value in returns if value <= 0)
+    wins = sum(1 for row in trusted_closed if str(row.get("outcome")) == "win")
+    losses = sum(1 for row in trusted_closed if str(row.get("outcome")) == "loss")
+    expired = sum(1 for row in trusted_closed if str(row.get("outcome")) == "expired")
+    # Legacy alias: option-return sign (approximate).
+    returns = [
+        float(row["option_return_pct"])
+        for row in trusted_closed
+        if row.get("option_return_pct") is not None
+    ]
+    max_rs = []
+    for row in trusted_closed:
+        raw = row.get("max_r_reached")
+        if raw is None:
+            continue
+        try:
+            max_rs.append(int(raw))
+        except (TypeError, ValueError):
+            continue
+    delayed = sum(1 for row in trusted_closed if row.get("exit_price_delayed") is True)
+
     return {
         "rows": len(rows),
-        "trusted_closed_with_return": len(trusted_closed),
+        "trusted_closed": len(trusted_closed),
+        "trusted_closed_with_return": len(returns),
         "trusted_open": trusted_open,
         "closed_without_exit_bid": closed_without_return,
         "wins": wins,
-        "losses_or_flat": losses,
+        "losses": losses,
+        "expired": expired,
+        # Back-compat key used by older tests (stock losses + expired).
+        "losses_or_flat": losses + expired,
+        "median_max_r_reached": _median(max_rs),
         "median_option_return_pct": _median(returns),
+        "option_return_is_approximate": True,
+        "exit_price_delayed_count": delayed,
         "excluded_by_reason": excluded,
         "excluded_rows": sum(excluded.values()),
     }

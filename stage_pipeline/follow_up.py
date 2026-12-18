@@ -11,12 +11,17 @@ from zoneinfo import ZoneInfo
 
 from tracking.log import load_rows, update_outcome
 
+from stage_pipeline.nyse_calendar import (
+    EXIT_BID_DELAY_THRESHOLD_MINUTES,
+    expiry_close_after,
+)
 from stage_pipeline.yahoo_fetch import fetch_intraday_bars, fetch_option_bid_ask
 
 MARKET_TZ = ZoneInfo("America/New_York")
 logger = logging.getLogger("stage_pipeline.follow_up")
 
 OPEN = "open"
+# Fallback when calendar has no close for the day (should not fire on trading days).
 EXPIRY_CLOSE_AFTER = time(15, 45)
 
 
@@ -251,9 +256,25 @@ def decide_close_from_bars(
             if target_hit:
                 return "win", "stock_target_3r", ts
 
-    if expiry is not None and now_ny.date() == expiry and now_ny.time() >= EXPIRY_CLOSE_AFTER:
+    threshold = expiry_close_after(now_ny.date()) or EXPIRY_CLOSE_AFTER
+    if expiry is not None and now_ny.date() == expiry and now_ny.time() >= threshold:
         return "expired", "expiry_day_last_run", None
     return None, None, None
+
+
+def compute_exit_bid_lag(
+    *,
+    bid_observed_at: datetime,
+    level_hit_at: Optional[datetime],
+) -> tuple[Optional[float], bool]:
+    """Return (lag_minutes, exit_price_delayed) vs stock level-hit time."""
+    if level_hit_at is None:
+        return None, False
+    lag = (
+        _ensure_aware(bid_observed_at) - _ensure_aware(level_hit_at)
+    ).total_seconds() / 60.0
+    delayed = lag > EXIT_BID_DELAY_THRESHOLD_MINUTES
+    return round(lag, 2), delayed
 
 
 # Back-compat alias used by older tests — thin wrapper kept for imports.
@@ -268,7 +289,8 @@ def decide_close(
 ) -> tuple[Optional[str], Optional[str]]:
     """Deprecated spot-at-run helper; prefer decide_close_from_bars."""
     now_ny = _ensure_aware(now).astimezone(MARKET_TZ)
-    if expiry is not None and now_ny.date() == expiry and now_ny.time() >= EXPIRY_CLOSE_AFTER:
+    threshold = expiry_close_after(now_ny.date()) or EXPIRY_CLOSE_AFTER
+    if expiry is not None and now_ny.date() == expiry and now_ny.time() >= threshold:
         return "expired", "expiry_day_last_run"
     if spot is None:
         return None, None
@@ -332,8 +354,11 @@ def follow_up_open_recommendations(
             logger.warning("follow-up bars %s: %s", sym, exc)
 
         bid = None
+        exit_bid_observed_at = None
         try:
             bid, _ask = fetch_option_bid_ask(sym, opt, expiry)
+            if bid is not None:
+                exit_bid_observed_at = now
         except Exception as exc:
             logger.warning("follow-up option %s: %s", opt, exc)
 
@@ -361,6 +386,13 @@ def follow_up_open_recommendations(
             prev_i = 0
         max_r = max(prev_i, window_max_r)
 
+        lag_minutes, exit_delayed = compute_exit_bid_lag(
+            bid_observed_at=exit_bid_observed_at or now,
+            level_hit_at=hit_bar_ts,
+        )
+        if bid is None:
+            lag_minutes, exit_delayed = None, False
+
         last_scanned = None
         if bars:
             last_scanned = _ensure_aware(bars[-1].ts)
@@ -387,6 +419,15 @@ def follow_up_open_recommendations(
                     if last_scanned is not None
                     else None
                 ),
+                exit_bid_observed_at=(
+                    exit_bid_observed_at.astimezone(MARKET_TZ).isoformat(
+                        timespec="seconds"
+                    )
+                    if exit_bid_observed_at is not None
+                    else None
+                ),
+                exit_bid_lag_minutes=lag_minutes,
+                exit_price_delayed=exit_delayed if bid is not None else None,
             )
             summary["followed"] += 1
             if updated.get("outcome") != OPEN:
@@ -401,6 +442,8 @@ def follow_up_open_recommendations(
                     "max_r_reached": max_r,
                     "level_hit_at": updated.get("level_hit_at"),
                     "last_bar_scanned_ts": updated.get("last_bar_scanned_ts"),
+                    "exit_bid_lag_minutes": lag_minutes,
+                    "exit_price_delayed": updated.get("exit_price_delayed"),
                     "bars_scanned": len(bars),
                 }
             )

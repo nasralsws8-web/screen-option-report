@@ -96,6 +96,9 @@ def update_outcome(
     max_r_reached=None,
     level_hit_at=None,
     last_bar_scanned_ts=None,
+    exit_bid_observed_at=None,
+    exit_bid_lag_minutes=None,
+    exit_price_delayed=None,
 ):
     """Record a later observation. Raises KeyError if the signal was never logged."""
     rows = load_rows(path)
@@ -116,6 +119,9 @@ def update_outcome(
         max_r_reached=max_r_reached,
         level_hit_at=level_hit_at,
         last_bar_scanned_ts=last_bar_scanned_ts,
+        exit_bid_observed_at=exit_bid_observed_at,
+        exit_bid_lag_minutes=exit_bid_lag_minutes,
+        exit_price_delayed=exit_price_delayed,
     )
     rows[found] = updated
     _write_rows(path, rows)

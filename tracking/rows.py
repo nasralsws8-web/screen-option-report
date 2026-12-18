@@ -156,6 +156,9 @@ def apply_observation(
     max_r_reached=None,
     level_hit_at=None,
     last_bar_scanned_ts=None,
+    exit_bid_observed_at=None,
+    exit_bid_lag_minutes=None,
+    exit_price_delayed=None,
 ):
     """Append a follow-up. Entry prices on the row are not rewritten.
 
@@ -163,8 +166,10 @@ def apply_observation(
     is ask-at-signal versus that later bid. A positive return is a win,
     otherwise a loss, unless the caller marks the contract expired.
 
-    ``close_reason`` / ``level_hit_at`` / ``max_r_reached`` /
-    ``last_bar_scanned_ts`` are metadata only — they do not change return math.
+    Stock-level ``outcome`` / ``max_r_reached`` are the primary result.
+    ``option_return_pct`` is approximate when the bid was taken after the
+    level hit (see ``exit_price_delayed``). Metadata fields do not change
+    return math.
     """
     observed = require_aware(observed_at)
     entry_ask = row.get("option_ask_at_signal")
@@ -201,6 +206,14 @@ def apply_observation(
         observation["level_hit_at"] = _iso(require_aware(level_hit_at))
     if last_bar_scanned_ts is not None:
         observation["last_bar_scanned_ts"] = _iso(require_aware(last_bar_scanned_ts))
+    if exit_bid_observed_at is not None:
+        observation["exit_bid_observed_at"] = _iso(
+            require_aware(exit_bid_observed_at)
+        )
+    if exit_bid_lag_minutes is not None:
+        observation["exit_bid_lag_minutes"] = float(exit_bid_lag_minutes)
+    if exit_price_delayed is not None:
+        observation["exit_price_delayed"] = bool(exit_price_delayed)
     history = list(row.get("observations") or [])
     history.append(observation)
     updated = dict(row)
@@ -217,6 +230,12 @@ def apply_observation(
         updated["max_r_reached"] = int(max_r_reached)
     if last_bar_scanned_ts is not None:
         updated["last_bar_scanned_ts"] = _iso(require_aware(last_bar_scanned_ts))
+    if exit_bid_observed_at is not None:
+        updated["exit_bid_observed_at"] = _iso(require_aware(exit_bid_observed_at))
+    if exit_bid_lag_minutes is not None:
+        updated["exit_bid_lag_minutes"] = float(exit_bid_lag_minutes)
+    if exit_price_delayed is not None:
+        updated["exit_price_delayed"] = bool(exit_price_delayed)
     if close_reason is not None and final != OPEN_OUTCOME:
         updated["close_reason"] = str(close_reason)
         if level_hit_at is not None:
