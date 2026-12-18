@@ -3,11 +3,11 @@ name: Experimental Stage Pipeline (SPUS + Yahoo)
 on:
   schedule:
     # Same America/New_York cadence as run_screener.yml (DST-aware).
-    - cron: '*/5 9 * * 1-5'
+    - cron: '3-58/5 9 * * 1-5'
       timezone: America/New_York
-    - cron: '*/15 10-15 * * 1-5'
+    - cron: '3-58/15 10-15 * * 1-5'
       timezone: America/New_York
-    - cron: '0 16 * * 1-5'
+    - cron: '3 16 * * 1-5'
       timezone: America/New_York
   workflow_dispatch:
 
