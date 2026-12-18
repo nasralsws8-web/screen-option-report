@@ -242,6 +242,21 @@
   .stale-banner .stale-sub { font-weight: 500; font-size: 12px; opacity: 0.9; margin-top: 4px; }
   .card.stale-muted { opacity: 0.72; }
   .card.stale-muted.buy-card { border-left-color: #e3b341; }
+
+  /* Experimental stage pipeline (sharia-locked) — separate from legacy BUY cards */
+  .exp-banner {
+    margin: 0 0 16px; padding: 14px 16px; border-radius: 10px;
+    background: #1a1212; border: 1px solid #f8514966; color: #f85149;
+    font-size: 13px; line-height: 1.7; font-weight: 700;
+  }
+  .exp-banner .exp-sub { font-weight: 500; color: #c9d1d9; margin-top: 6px; font-size: 12px; }
+  .exp-meta { font-size: 11px; color: #8b949e; margin-bottom: 12px; }
+  .exp-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .exp-table th, .exp-table td {
+    border: 1px solid #30363d; padding: 8px 10px; text-align: right;
+  }
+  .exp-table th { background: #21262d; color: #8b949e; font-weight: 700; }
+  .exp-lock { color: #e3b341; font-weight: 800; }
 </style>
 </head>
 <body>
@@ -330,6 +345,7 @@
       <div class="tab" onclick="showTab('table')">جدول</div>
       <div class="tab" onclick="showTab('study')">دراسة</div>
       <div class="tab" onclick="showTab('history')">سجل</div>
+      <div class="tab" onclick="showTab('experimental')">تجريبي / مقفول شرعياً</div>
     </div>
     <div id="cardsView"></div>
     <div id="stocksView" style="display:none"></div>
@@ -352,6 +368,17 @@
     </div>
     <div id="historyView" style="display:none">
       <div id="historyContent"><div class="loading"><div class="spinner"></div><br>جاري تحميل السجل...</div></div>
+    </div>
+    <div id="experimentalView" style="display:none">
+      <div class="exp-banner">
+        تجريبي — توصيات الخيارات مقفولة شرعياً (trading_active = false)
+        <div class="exp-sub">
+          نظام المراحل الأربع (SPUS + Yahoo) منفصل عن بطاقات التنفيذ القديمة.
+          لا تيليجرام · لا يغيّر <code>options_v3_results.csv</code> · للمتابعة فقط حتى فتوى الاختصاصي.
+        </div>
+      </div>
+      <div class="exp-meta" id="expMeta">مصدر: recommendation/out + tracking/out</div>
+      <div id="expContent"><div class="loading"><div class="spinner"></div><br>جاري تحميل المخرجات التجريبية...</div></div>
     </div>
   </div>
 </div>
@@ -379,6 +406,19 @@ const OPTIONS_REJECTED_LOG_URLS = [
 const STOCK_LOG_URLS = [
   REPO_RAW + '/stock_prebreakout_log.csv',
   './stock_prebreakout_log.csv',
+];
+/** Experimental stage pipeline JSONL — separate from legacy options_v3_results.csv */
+const EXP_RECOMMENDATION_URLS = [
+  REPO_RAW + '/recommendation/out/recommendations.jsonl',
+  './recommendation/out/recommendations.jsonl',
+];
+const EXP_TRACKING_URLS = [
+  REPO_RAW + '/tracking/out/tracking.jsonl',
+  './tracking/out/tracking.jsonl',
+];
+const EXP_SIGNAL_URLS = [
+  REPO_RAW + '/signal/out/signals.jsonl',
+  './signal/out/signals.jsonl',
 ];
 const SHARED_DASH_URL = 'https://nasralsws8-web.github.io/screen-option-report/dashboard.html';
 /** أثناء الجلسة: أقدم من هذا = قديم (price_update كل ~5د + Full Scan كل ~15د) */
@@ -2632,7 +2672,7 @@ function renderRejectedPane(rows) {
 }
 
 function showTab(tab) {
-  const order = ['cards', 'stocks', 'rejected', 'table', 'study', 'history'];
+  const order = ['cards', 'stocks', 'rejected', 'table', 'study', 'history', 'experimental'];
   document.querySelectorAll('.tab').forEach((t, i) => t.classList.toggle('active', order[i] === tab));
   document.getElementById('cardsView').style.display = tab === 'cards' ? 'block' : 'none';
   document.getElementById('stocksView').style.display = tab === 'stocks' ? 'block' : 'none';
@@ -2642,12 +2682,166 @@ function showTab(tab) {
   if (tab === 'rejected' && scanRows.length) renderRejectedPane(scanRows.filter(r => !isSpyRow(r)));
   document.getElementById('studyView').style.display = tab === 'study' ? 'block' : 'none';
   document.getElementById('historyView').style.display = tab === 'history' ? 'block' : 'none';
+  document.getElementById('experimentalView').style.display = tab === 'experimental' ? 'block' : 'none';
   if (tab === 'history') loadHistory(true);
+  if (tab === 'experimental') loadExperimentalPipeline(true);
   if (tab === 'study') {
     refreshStudyTickerOptions();
     ensureOutcomesForStudy().then(() => {
       if (studyTicker) renderStockStudy(studyTicker);
     });
+  }
+}
+
+function parseJsonl(text) {
+  const rows = [];
+  String(text || '').split('\n').forEach(line => {
+    const t = line.trim();
+    if (!t) return;
+    try { rows.push(JSON.parse(t)); } catch (e) { /* skip bad line */ }
+  });
+  return rows;
+}
+
+async function fetchJsonl(urls) {
+  const list = Array.isArray(urls) ? urls : [urls];
+  const ordered = (typeof location !== 'undefined' && location.protocol === 'file:')
+    ? [...list].reverse()
+    : list;
+  let lastErr = null;
+  for (const base of ordered) {
+    try {
+      const url = base + (base.includes('?') ? '&' : '?') + 't=' + Date.now();
+      const resp = await fetch(url, { cache: 'no-store' });
+      if (!resp.ok) { lastErr = new Error(`HTTP ${resp.status}`); continue; }
+      const text = await resp.text();
+      if (!text.trim()) return { rows: [], source: base };
+      return { rows: parseJsonl(text), source: base };
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr || new Error('JSONL load failed');
+}
+
+let experimentalLoaded = false;
+async function loadExperimentalPipeline(force) {
+  if (experimentalLoaded && !force) return;
+  const box = document.getElementById('expContent');
+  const meta = document.getElementById('expMeta');
+  if (!box) return;
+  box.innerHTML = '<div class="loading"><div class="spinner"></div><br>جاري تحميل المخرجات التجريبية...</div>';
+  try {
+    const [recs, track, sigs] = await Promise.all([
+      fetchJsonl(EXP_RECOMMENDATION_URLS).catch(() => ({ rows: [], source: '—' })),
+      fetchJsonl(EXP_TRACKING_URLS).catch(() => ({ rows: [], source: '—' })),
+      fetchJsonl(EXP_SIGNAL_URLS).catch(() => ({ rows: [], source: '—' })),
+    ]);
+    experimentalLoaded = true;
+    const recRows = recs.rows.slice(-40).reverse();
+    const trackRows = track.rows.slice(-40).reverse();
+    const sigRows = sigs.rows.slice(-40).reverse();
+    if (meta) {
+      meta.textContent = `إشارات: ${sigRows.length} · توصيات: ${recRows.length} · تتبع: ${trackRows.length} · مصادر: ${recs.source} | ${track.source}`;
+    }
+    let html = '';
+    html += `<div class="section-title">قفل شرعي</div>`;
+    html += `<p class="fold-note">كل صف توصية يُسجَّل مع <span class="exp-lock">trading_active=false</span> وسبب التعطيل من المرحلة 3. ليست أوامر تنفيذ.</p>`;
+
+    html += `<div class="section-title">آخر التوصيات التجريبية</div>`;
+    if (!recRows.length) {
+      html += `<div class="empty-buy">لا توصيات بعد — شغّل workflow: Experimental Stage Pipeline</div>`;
+    } else {
+      html += `<table class="exp-table"><thead><tr>
+        <th>الرمز</th><th>العقد</th><th>الدرجة</th><th>دخول</th>
+        <th>stop_distance%</th><th>وقف سهم</th><th>هدف 1R</th><th>هدف 2R</th><th>هدف 3R</th>
+        <th>نشط؟</th><th>سبب القفل</th>
+        <th>وقت سهم</th><th>عمر سهم (د)</th><th>عمر صفقة خيار (د)</th>
+      </tr></thead><tbody>`;
+      recRows.forEach(r => {
+        const stopPct = (r.stop_distance_pct != null && !isNaN(Number(r.stop_distance_pct)))
+          ? (Number(r.stop_distance_pct) * 100).toFixed(2) + '%'
+          : '—';
+        const tps = Array.isArray(r.targets) ? r.targets : [];
+        const optAge = r.option_last_trade_age_minutes != null
+          ? r.option_last_trade_age_minutes
+          : (r.option_last_trade_missing_reason || '—');
+        html += `<tr>
+          <td>${r.symbol || '—'}</td>
+          <td>${r.option_symbol || '—'}</td>
+          <td>${r.final_grade || '—'}</td>
+          <td>${r.entry != null ? r.entry : '—'}</td>
+          <td>${stopPct}</td>
+          <td>${r.stop_loss != null ? r.stop_loss : '—'}</td>
+          <td>${tps[0] != null ? tps[0] : '—'}</td>
+          <td>${tps[1] != null ? tps[1] : '—'}</td>
+          <td>${tps[2] != null ? tps[2] : '—'}</td>
+          <td class="exp-lock">${r.trading_active === true ? 'true' : 'false'}</td>
+          <td>${r.inactive_reason || '—'}</td>
+          <td>${r.stock_quote_time || '—'}</td>
+          <td>${r.stock_quote_age_minutes != null ? r.stock_quote_age_minutes : '—'}</td>
+          <td>${optAge}</td>
+        </tr>`;
+      });
+      html += `</tbody></table>`;
+    }
+
+    html += `<div class="section-title" style="margin-top:20px">تتبع المرحلة 4</div>`;
+    html += `<p class="fold-note">النتيجة الأساسية: outcome السهم + max_r. عائد الخيار تقريبي (سعر بعد الضربة) — علَم تأخير إن تأخر العرض &gt;5 د.</p>`;
+    if (!trackRows.length) {
+      html += `<div class="empty-buy">لا صفوف تتبع بعد</div>`;
+    } else {
+      html += `<table class="exp-table"><thead><tr>
+        <th>signal_id</th><th>outcome</th><th>max_r</th>
+        <th>عائد خيار ≈</th><th>تأخير سعر؟</th><th>lag د</th>
+        <th>spot</th><th>bid</th><th>ask</th><th>نشط؟</th><th>موثوق؟</th>
+      </tr></thead><tbody>`;
+      trackRows.forEach(r => {
+        const optRet = r.option_return_pct != null && !isNaN(Number(r.option_return_pct))
+          ? Number(r.option_return_pct).toFixed(1) + '%'
+          : '—';
+        const delayed = r.exit_price_delayed === true
+          ? 'نعم'
+          : (r.exit_price_delayed === false ? 'لا' : '—');
+        html += `<tr>
+          <td>${r.signal_id || '—'}</td>
+          <td>${r.outcome || '—'}</td>
+          <td>${r.max_r_reached != null ? r.max_r_reached : '—'}</td>
+          <td>${optRet}</td>
+          <td>${delayed}</td>
+          <td>${r.exit_bid_lag_minutes != null ? r.exit_bid_lag_minutes : '—'}</td>
+          <td>${r.spot_at_signal != null ? r.spot_at_signal : '—'}</td>
+          <td>${r.option_bid_at_signal != null ? r.option_bid_at_signal : '—'}</td>
+          <td>${r.option_ask_at_signal != null ? r.option_ask_at_signal : '—'}</td>
+          <td class="exp-lock">${r.trading_active === true ? 'true' : 'false'}</td>
+          <td>${r.prices_trusted === true ? 'نعم' : 'لا'}</td>
+        </tr>`;
+      });
+      html += `</tbody></table>`;
+    }
+
+    html += `<div class="section-title" style="margin-top:20px">إشارات المرحلة 1 (SPUS)</div>`;
+    if (!sigRows.length) {
+      html += `<div class="empty-buy">لا إشارات بعد</div>`;
+    } else {
+      html += `<table class="exp-table"><thead><tr>
+        <th>الرمز</th><th>إشارة</th><th>امتثال</th><th>سبب</th><th>المصدر</th><th>تاريخ القائمة</th>
+      </tr></thead><tbody>`;
+      sigRows.forEach(r => {
+        html += `<tr>
+          <td>${r.symbol || '—'}</td>
+          <td>${r.signal || '—'}</td>
+          <td>${r.compliance_status || '—'}</td>
+          <td>${r.compliance_reason || r.notes || '—'}</td>
+          <td>${r.list_source || '—'}</td>
+          <td>${r.list_as_of_date || '—'}</td>
+        </tr>`;
+      });
+      html += `</tbody></table>`;
+    }
+    box.innerHTML = html;
+  } catch (e) {
+    box.innerHTML = `<div class="empty-buy">تعذّر تحميل المخرجات التجريبية: ${(e && e.message) || e}</div>`;
   }
 }
 

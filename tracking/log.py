@@ -44,8 +44,20 @@ def log_recommendation(
     premium_quality=None,
     quality_note=None,
     logged_at=None,
+    trading_active=False,
+    inactive_reason=None,
+    stock_quote_time=None,
+    stock_quote_age_minutes=None,
+    option_last_trade_time=None,
+    option_last_trade_age_minutes=None,
+    option_last_trade_missing_reason=None,
 ):
-    """Insert one open row. If signal_id already exists, return it unchanged."""
+    """Insert one open row. If signal_id already exists, return it unchanged.
+
+    Logs every recommendation including sharia-inactive ones
+    (``trading_active=False`` + ``inactive_reason``).
+    Stock and option Yahoo timestamps are separate fields.
+    """
     rows = load_rows(path)
     for existing in rows:
         if existing.get("signal_id") == str(signal_id).strip():
@@ -59,6 +71,13 @@ def log_recommendation(
         premium_quality=premium_quality,
         quality_note=quality_note,
         logged_at=logged_at,
+        trading_active=trading_active,
+        inactive_reason=inactive_reason,
+        stock_quote_time=stock_quote_time,
+        stock_quote_age_minutes=stock_quote_age_minutes,
+        option_last_trade_time=option_last_trade_time,
+        option_last_trade_age_minutes=option_last_trade_age_minutes,
+        option_last_trade_missing_reason=option_last_trade_missing_reason,
     )
     rows.append(row)
     _write_rows(path, rows)
@@ -73,6 +92,13 @@ def update_outcome(
     outcome=None,
     exit_bid=None,
     exit_spot=None,
+    close_reason=None,
+    max_r_reached=None,
+    level_hit_at=None,
+    last_bar_scanned_ts=None,
+    exit_bid_observed_at=None,
+    exit_bid_lag_minutes=None,
+    exit_price_delayed=None,
 ):
     """Record a later observation. Raises KeyError if the signal was never logged."""
     rows = load_rows(path)
@@ -89,6 +115,13 @@ def update_outcome(
         outcome=outcome,
         exit_bid=exit_bid,
         exit_spot=exit_spot,
+        close_reason=close_reason,
+        max_r_reached=max_r_reached,
+        level_hit_at=level_hit_at,
+        last_bar_scanned_ts=last_bar_scanned_ts,
+        exit_bid_observed_at=exit_bid_observed_at,
+        exit_bid_lag_minutes=exit_bid_lag_minutes,
+        exit_price_delayed=exit_price_delayed,
     )
     rows[found] = updated
     _write_rows(path, rows)
