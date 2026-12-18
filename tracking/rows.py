@@ -153,6 +153,8 @@ def apply_observation(
     exit_bid=None,
     exit_spot=None,
     close_reason=None,
+    max_r_reached=None,
+    level_hit_at=None,
 ):
     """Append a follow-up. Entry prices on the row are not rewritten.
 
@@ -160,8 +162,8 @@ def apply_observation(
     is ask-at-signal versus that later bid. A positive return is a win,
     otherwise a loss, unless the caller marks the contract expired.
 
-    ``close_reason`` is metadata only (stock_stop / stock_target_3r /
-    expiry_day_last_run) — it does not change return math.
+    ``close_reason`` / ``level_hit_at`` / ``max_r_reached`` are metadata only
+    — they do not change return math.
     """
     observed = require_aware(observed_at)
     entry_ask = row.get("option_ask_at_signal")
@@ -192,6 +194,10 @@ def apply_observation(
     }
     if close_reason is not None:
         observation["close_reason"] = str(close_reason)
+    if max_r_reached is not None:
+        observation["max_r_reached"] = int(max_r_reached)
+    if level_hit_at is not None:
+        observation["level_hit_at"] = _iso(require_aware(level_hit_at))
     history = list(row.get("observations") or [])
     history.append(observation)
     updated = dict(row)
@@ -204,7 +210,13 @@ def apply_observation(
         updated["option_return_pct"] = (
             ret if ret is not None else row.get("option_return_pct")
         )
+    if max_r_reached is not None:
+        updated["max_r_reached"] = int(max_r_reached)
     if close_reason is not None and final != OPEN_OUTCOME:
         updated["close_reason"] = str(close_reason)
-        updated["closed_at"] = _iso(observed)
+        if level_hit_at is not None:
+            updated["level_hit_at"] = _iso(require_aware(level_hit_at))
+            updated["closed_at"] = _iso(require_aware(level_hit_at))
+        else:
+            updated["closed_at"] = _iso(observed)
     return updated

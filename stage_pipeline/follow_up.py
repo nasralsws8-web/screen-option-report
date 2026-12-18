@@ -1,4 +1,4 @@
-"""Stage4 follow-up for open recommendations — observe prices; close on levels/expiry."""
+"""Stage4 follow-up for open recommendations — bar-based levels; observe; close."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import json
 import logging
 from datetime import date, datetime, time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 from zoneinfo import ZoneInfo
 
 from tracking.log import load_rows, update_outcome
@@ -74,6 +74,145 @@ def _parse_expiry(raw: Any) -> Optional[date]:
         return None
 
 
+def _ensure_aware(ts: datetime) -> datetime:
+    if ts.tzinfo is None:
+        return ts.replace(tzinfo=MARKET_TZ)
+    return ts
+
+
+def _parse_aware(raw: Any) -> Optional[datetime]:
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    try:
+        return _ensure_aware(datetime.fromisoformat(text.replace("Z", "+00:00")))
+    except ValueError:
+        return None
+
+
+def bars_since(
+    bars: Sequence[Any],
+    *,
+    since: Optional[datetime],
+    until: datetime,
+) -> list:
+    """Bars with since < ts <= until (inclusive end, exclusive start)."""
+    end = _ensure_aware(until)
+    start = _ensure_aware(since) if since is not None else None
+    out = []
+    for b in bars:
+        ts = _ensure_aware(b.ts)
+        if start is not None and ts <= start:
+            continue
+        if ts > end:
+            continue
+        out.append(b)
+    out.sort(key=lambda x: x.ts)
+    return out
+
+
+def follow_up_since_ts(tracking_row: dict[str, Any], rec: dict[str, Any]) -> Optional[datetime]:
+    """Last observation time, else recommendation / signal time."""
+    history = list(tracking_row.get("observations") or [])
+    if history:
+        parsed = _parse_aware(history[-1].get("observed_at"))
+        if parsed is not None:
+            return parsed
+    for raw in (
+        rec.get("signal_time"),
+        tracking_row.get("signal_time"),
+        tracking_row.get("logged_at"),
+    ):
+        parsed = _parse_aware(raw)
+        if parsed is not None:
+            return parsed
+    return None
+
+
+def compute_max_r_reached(
+    *,
+    side: str,
+    bars: Sequence[Any],
+    targets: Sequence[Any],
+) -> int:
+    """Highest R target touched by highs (long) or lows (short): 0–3."""
+    side_l = (side or "").lower()
+    levels: list[Optional[float]] = []
+    for i in range(3):
+        if i < len(targets) and targets[i] is not None and targets[i] != "":
+            try:
+                levels.append(float(targets[i]))
+            except (TypeError, ValueError):
+                levels.append(None)
+        else:
+            levels.append(None)
+
+    best = 0
+    for bar in bars:
+        high = float(bar.high)
+        low = float(bar.low)
+        if side_l == "long":
+            for r, level in enumerate(levels, start=1):
+                if level is not None and high >= level:
+                    best = max(best, r)
+        elif side_l == "short":
+            for r, level in enumerate(levels, start=1):
+                if level is not None and low <= level:
+                    best = max(best, r)
+    return int(best)
+
+
+def decide_close_from_bars(
+    *,
+    side: str,
+    bars: Sequence[Any],
+    stop_loss: Optional[float],
+    target_3r: Optional[float],
+    expiry: Optional[date],
+    now: datetime,
+) -> tuple[Optional[str], Optional[str], Optional[datetime]]:
+    """
+    Walk bars in time order. Return (outcome, close_reason, hit_bar_ts).
+
+    Long: low <= stop → loss; high >= 3R → win.
+    Short: inverse.
+    Same bar hits both stop and 3R → loss.
+    Expiry-day last run still closes as expired when no earlier level hit.
+    """
+    now_ny = _ensure_aware(now).astimezone(MARKET_TZ)
+    side_l = (side or "").lower()
+    stop = float(stop_loss) if stop_loss is not None else None
+    tp3 = float(target_3r) if target_3r is not None else None
+
+    for bar in bars:
+        high = float(bar.high)
+        low = float(bar.low)
+        ts = _ensure_aware(bar.ts)
+        if side_l == "long":
+            stop_hit = stop is not None and low <= stop
+            target_hit = tp3 is not None and high >= tp3
+            if stop_hit and target_hit:
+                return "loss", "stock_stop", ts
+            if stop_hit:
+                return "loss", "stock_stop", ts
+            if target_hit:
+                return "win", "stock_target_3r", ts
+        elif side_l == "short":
+            stop_hit = stop is not None and high >= stop
+            target_hit = tp3 is not None and low <= tp3
+            if stop_hit and target_hit:
+                return "loss", "stock_stop", ts
+            if stop_hit:
+                return "loss", "stock_stop", ts
+            if target_hit:
+                return "win", "stock_target_3r", ts
+
+    if expiry is not None and now_ny.date() == expiry and now_ny.time() >= EXPIRY_CLOSE_AFTER:
+        return "expired", "expiry_day_last_run", None
+    return None, None, None
+
+
+# Back-compat alias used by older tests — thin wrapper kept for imports.
 def decide_close(
     *,
     side: str,
@@ -83,15 +222,10 @@ def decide_close(
     expiry: Optional[date],
     now: datetime,
 ) -> tuple[Optional[str], Optional[str]]:
-    """
-    Return (outcome_hint, close_reason) or (None, None) to stay open.
-
-    outcome_hint is passed to update_outcome; return math still uses exit_bid.
-    """
-    now_ny = now.astimezone(MARKET_TZ) if now.tzinfo else now.replace(tzinfo=MARKET_TZ)
+    """Deprecated spot-at-run helper; prefer decide_close_from_bars."""
+    now_ny = _ensure_aware(now).astimezone(MARKET_TZ)
     if expiry is not None and now_ny.date() == expiry and now_ny.time() >= EXPIRY_CLOSE_AFTER:
         return "expired", "expiry_day_last_run"
-
     if spot is None:
         return None, None
     side_l = (side or "").lower()
@@ -115,12 +249,13 @@ def follow_up_open_recommendations(
     now: datetime,
     delay_between: float = 0.0,
 ) -> dict[str, Any]:
-    """For every open Stage4 row: fetch spot + option bid; observe; maybe close."""
+    """For every open Stage4 row: scan bars since last obs; observe; maybe close."""
     import time as _time
 
     recs = latest_recommendations_by_signal_id(recommendation_path)
     open_rows = open_tracking_rows(tracking_path)
     summary = {"followed": 0, "closed": 0, "errors": 0, "details": []}
+    now = _ensure_aware(now)
 
     for i, row in enumerate(open_rows):
         if i and delay_between > 0:
@@ -135,12 +270,15 @@ def follow_up_open_recommendations(
         expiry = str(rec.get("expiry") or "")[:10]
         side = str(rec.get("signal") or "")
         stop = rec.get("stop_loss")
-        targets = rec.get("targets") or []
+        targets = list(rec.get("targets") or [])
         target_3r = targets[2] if len(targets) >= 3 else None
 
+        bars: list = []
         spot = None
         try:
-            _bars, _timing, spot = fetch_intraday_bars(sym, now=now)
+            all_bars, _timing, spot = fetch_intraday_bars(sym, now=now)
+            since = follow_up_since_ts(row, rec)
+            bars = bars_since(all_bars, since=since, until=now)
         except Exception as exc:
             logger.warning("follow-up bars %s: %s", sym, exc)
 
@@ -150,9 +288,17 @@ def follow_up_open_recommendations(
         except Exception as exc:
             logger.warning("follow-up option %s: %s", opt, exc)
 
-        outcome_hint, close_reason = decide_close(
+        window_max_r = compute_max_r_reached(side=side, bars=bars, targets=targets)
+        prev_max = row.get("max_r_reached")
+        try:
+            prev_i = int(prev_max) if prev_max is not None else 0
+        except (TypeError, ValueError):
+            prev_i = 0
+        max_r = max(prev_i, window_max_r)
+
+        outcome_hint, close_reason, hit_bar_ts = decide_close_from_bars(
             side=side,
-            spot=spot,
+            bars=bars,
             stop_loss=float(stop) if stop is not None else None,
             target_3r=float(target_3r) if target_3r is not None else None,
             expiry=_parse_expiry(expiry),
@@ -168,6 +314,12 @@ def follow_up_open_recommendations(
                 exit_bid=bid,
                 exit_spot=spot,
                 close_reason=close_reason,
+                max_r_reached=max_r,
+                level_hit_at=(
+                    hit_bar_ts.astimezone(MARKET_TZ).isoformat(timespec="seconds")
+                    if hit_bar_ts is not None
+                    else None
+                ),
             )
             summary["followed"] += 1
             if updated.get("outcome") != OPEN:
@@ -179,6 +331,9 @@ def follow_up_open_recommendations(
                     "exit_bid": bid,
                     "outcome": updated.get("outcome"),
                     "close_reason": close_reason,
+                    "max_r_reached": max_r,
+                    "level_hit_at": updated.get("level_hit_at"),
+                    "bars_scanned": len(bars),
                 }
             )
         except Exception as exc:
