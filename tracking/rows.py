@@ -8,6 +8,8 @@ from tracking.trust import assess_prices
 MARKET_TZ = ZoneInfo("America/New_York")
 CLOSED_OUTCOMES = ("win", "loss", "expired")
 OPEN_OUTCOME = "open"
+# Mirror recommendation.sharia.INACTIVE_REASON — keep local to avoid import cycles.
+DEFAULT_INACTIVE_REASON = "pending_sharia_specialist_ruling"
 
 
 def _stored_number(value):
@@ -65,8 +67,18 @@ def build_row(
     premium_quality=None,
     quality_note=None,
     logged_at=None,
+    trading_active=False,
+    inactive_reason=None,
+    yahoo_quote_time=None,
+    yahoo_quote_age_minutes=None,
 ):
-    """Return a new open tracking row."""
+    """Return a new open tracking row.
+
+    Schema additions (no calculation change): ``trading_active``,
+    ``inactive_reason``, and Yahoo quote timestamp / age in minutes.
+    While options are sharia-locked, callers must pass trading_active=False
+    with inactive_reason from Stage 3.
+    """
     if not str(signal_id or "").strip():
         raise ValueError("signal_id is required")
     aware_signal = require_aware(signal_time)
@@ -81,7 +93,17 @@ def build_row(
         premium_quality=premium_quality,
         quality_note=quality_note,
     )
-    return {
+    active = bool(trading_active)
+    if inactive_reason is None:
+        hold_reason = None if active else DEFAULT_INACTIVE_REASON
+    else:
+        hold_reason = str(inactive_reason)
+    if not active and not hold_reason:
+        raise ValueError("inactive tracking row requires inactive_reason")
+    if active and hold_reason:
+        raise ValueError("active tracking row cannot carry inactive_reason")
+
+    row = {
         "signal_id": str(signal_id).strip(),
         "signal_time": _iso(aware_signal),
         "logged_at": _iso(logged),
@@ -94,7 +116,14 @@ def build_row(
         "outcome": OPEN_OUTCOME,
         "option_return_pct": None,
         "observations": [],
+        "trading_active": active,
+        "inactive_reason": hold_reason,
     }
+    if yahoo_quote_time is not None:
+        row["yahoo_quote_time"] = _iso(require_aware(yahoo_quote_time))
+    if yahoo_quote_age_minutes is not None:
+        row["yahoo_quote_age_minutes"] = round(float(yahoo_quote_age_minutes), 2)
+    return row
 
 
 def apply_observation(row, *, observed_at, outcome=None, exit_bid=None, exit_spot=None):

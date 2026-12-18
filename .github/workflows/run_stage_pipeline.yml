@@ -1,0 +1,79 @@
+name: Experimental Stage Pipeline (SPUS + Yahoo)
+
+on:
+  schedule:
+    # Same America/New_York cadence as run_screener.yml (DST-aware).
+    - cron: '*/5 9 * * 1-5'
+      timezone: America/New_York
+    - cron: '*/15 10-15 * * 1-5'
+      timezone: America/New_York
+    - cron: '0 16 * * 1-5'
+      timezone: America/New_York
+  workflow_dispatch:
+
+concurrency:
+  # Separate from repo-csv-writes so this does not contend with the legacy screener.
+  group: stage-pipeline-writes
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  run-stage-pipeline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: NY session-hours soft gate (full_scan)
+        id: ny_gate
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "now_ny=workflow_dispatch" >> "$GITHUB_OUTPUT"
+            echo "Manual dispatch — bypass NY gate"
+          else
+            python .github/scripts/ny_schedule_gate.py --kind full_scan
+          fi
+
+      - name: Install dependencies
+        if: steps.ny_gate.outputs.run == 'true'
+        run: pip install -r requirements.txt
+
+      - name: Run stage pipeline unit tests
+        if: steps.ny_gate.outputs.run == 'true'
+        run: |
+          python -m unittest \
+            tests.test_spus \
+            tests.test_stage4_schema \
+            tests.test_pipeline_orchestrator \
+            tests.test_tracking \
+            tests.test_signal_vwap_pipeline \
+            -v
+
+      - name: Run experimental stage pipeline
+        if: steps.ny_gate.outputs.run == 'true'
+        run: python -m stage_pipeline.run_stages
+
+      - name: Commit pipeline outputs (not legacy CSV)
+        if: steps.ny_gate.outputs.run == 'true'
+        run: |
+          bash .github/scripts/push_csv_changes.sh \
+            "Stage pipeline: $(date -u '+%Y-%m-%d %H:%M UTC')" \
+            signal/out/signals.jsonl \
+            contract/out/contracts.jsonl \
+            recommendation/out/recommendations.jsonl \
+            tracking/out/tracking.jsonl \
+            signal/spus_lists/
+
+      - name: Skipped outside America/New_York session hours
+        if: steps.ny_gate.outputs.run != 'true'
+        run: echo "Skipping stage pipeline — outside NY session hours (now_ny=${{ steps.ny_gate.outputs.now_ny }})"

@@ -44,8 +44,16 @@ def log_recommendation(
     premium_quality=None,
     quality_note=None,
     logged_at=None,
+    trading_active=False,
+    inactive_reason=None,
+    yahoo_quote_time=None,
+    yahoo_quote_age_minutes=None,
 ):
-    """Insert one open row. If signal_id already exists, return it unchanged."""
+    """Insert one open row. If signal_id already exists, return it unchanged.
+
+    Logs every recommendation including sharia-inactive ones
+    (``trading_active=False`` + ``inactive_reason``).
+    """
     rows = load_rows(path)
     for existing in rows:
         if existing.get("signal_id") == str(signal_id).strip():
@@ -59,6 +67,10 @@ def log_recommendation(
         premium_quality=premium_quality,
         quality_note=quality_note,
         logged_at=logged_at,
+        trading_active=trading_active,
+        inactive_reason=inactive_reason,
+        yahoo_quote_time=yahoo_quote_time,
+        yahoo_quote_age_minutes=yahoo_quote_age_minutes,
     )
     rows.append(row)
     _write_rows(path, rows)
