@@ -111,6 +111,37 @@ def grade_strength(abs_ext_pct: float, volume_ratio: float) -> Strength:
     return Strength.NONE
 
 
+def stock_r_distance(spot: float, vwap: float) -> float:
+    """1R distance between spot and VWAP: |spot − vwap|."""
+    return abs(float(spot) - float(vwap))
+
+
+def stock_targets_from_vwap(
+    spot: float,
+    vwap: float,
+    side: SignalSide,
+) -> tuple[float, float, float] | None:
+    """
+    Stock take-profit levels at 1R / 2R / 3R from spot.
+
+    R = |spot − vwap|. Long adds +R/+2R/+3R; short subtracts.
+    Returns None when side is not long/short or R is zero.
+    Does not change signal side or strength — levels only.
+    """
+    if side not in (SignalSide.LONG, SignalSide.SHORT):
+        return None
+    r = stock_r_distance(spot, vwap)
+    if r <= 0:
+        return None
+    sign = 1.0 if side is SignalSide.LONG else -1.0
+    spot_f = float(spot)
+    return (
+        round(spot_f + sign * r * 1.0, 6),
+        round(spot_f + sign * r * 2.0, 6),
+        round(spot_f + sign * r * 3.0, 6),
+    )
+
+
 def vwap_volume_signal(
     bars: Sequence[Bar],
     signal_time: datetime,

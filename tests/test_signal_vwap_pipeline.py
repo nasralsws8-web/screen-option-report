@@ -13,7 +13,14 @@ sys.path.insert(0, str(SIGNAL_DIR))
 
 from aaoifi import ActivityInput, FinancialRatios  # noqa: E402
 from pipeline import build_stage1_signal  # noqa: E402
-from vwap_signal import Bar, bars_as_of, vwap_volume_signal  # noqa: E402
+from vwap_signal import (  # noqa: E402
+    Bar,
+    SignalSide,
+    bars_as_of,
+    stock_r_distance,
+    stock_targets_from_vwap,
+    vwap_volume_signal,
+)
 
 NY = ZoneInfo("America/New_York")
 
@@ -88,6 +95,25 @@ class TestVwapVolume(unittest.TestCase):
             self.assertLess(res.vwap, 150.0)
 
 
+class TestStockTargets(unittest.TestCase):
+    def test_r_distance_is_abs(self):
+        self.assertEqual(stock_r_distance(105.0, 100.0), 5.0)
+        self.assertEqual(stock_r_distance(95.0, 100.0), 5.0)
+
+    def test_long_targets_add_multiples_of_r(self):
+        got = stock_targets_from_vwap(105.0, 100.0, SignalSide.LONG)
+        self.assertEqual(got, (110.0, 115.0, 120.0))
+
+    def test_short_targets_subtract_multiples_of_r(self):
+        got = stock_targets_from_vwap(95.0, 100.0, SignalSide.SHORT)
+        self.assertEqual(got, (90.0, 85.0, 80.0))
+
+    def test_none_side_or_zero_r_returns_none(self):
+        self.assertIsNone(stock_targets_from_vwap(100.0, 100.0, SignalSide.LONG))
+        self.assertIsNone(stock_targets_from_vwap(105.0, 100.0, SignalSide.NONE))
+        self.assertIsNone(stock_targets_from_vwap(105.0, 100.0, SignalSide.PENDING))
+
+
 class TestPipelineContract(unittest.TestCase):
     def test_fail_compliance_emits_none(self):
         t = datetime(2026, 11, 3, 10, 15, tzinfo=NY)
@@ -104,6 +130,10 @@ class TestPipelineContract(unittest.TestCase):
         self.assertEqual(out["strength"], "none")
         self.assertIn("compliance_reason", out)
         self.assertEqual(out["signal_id"], f"BEER:{t.isoformat()}")
+        # Optional stock plan fields stay absent when VWAP never ran.
+        self.assertNotIn("spot", out)
+        self.assertNotIn("stock_stop", out)
+        self.assertNotIn("stock_target_1r", out)
 
     def test_pending_disputed(self):
         t = datetime(2026, 11, 3, 10, 15, tzinfo=NY)
@@ -141,6 +171,35 @@ class TestPipelineContract(unittest.TestCase):
         if out["signal"] != "none":
             self.assertIn(out["strength"], list("ABCD"))
             self.assertIn("vwap", out)
+
+    def test_pass_emits_optional_spot_and_stock_stop(self):
+        t0 = datetime(2026, 11, 3, 9, 30, tzinfo=NY)
+        bars = []
+        for i in range(20):
+            px = 100 + i * 0.3
+            vol = 1000 if i < 19 else 2500
+            bars.append(bar(t0 + timedelta(minutes=i), px, vol, high=px + 0.2, low=px - 0.2))
+        sig_t = bars[-1].ts
+        out = build_stage1_signal(
+            symbol="nvda",
+            signal_time=sig_t,
+            activity=clean_activity(),
+            ratios=clean_ratios(),
+            bars=bars,
+        )
+        self.assertEqual(out["compliance_status"], "pass")
+        self.assertIn("spot", out)
+        self.assertIn("stock_stop", out)
+        self.assertEqual(out["stock_stop"], out["vwap"])
+        self.assertEqual(out["spot"], bars[-1].close)
+        if out["signal"] in ("long", "short"):
+            r = abs(out["spot"] - out["vwap"])
+            sign = 1.0 if out["signal"] == "long" else -1.0
+            self.assertAlmostEqual(out["stock_target_1r"], out["spot"] + sign * r)
+            self.assertAlmostEqual(out["stock_target_2r"], out["spot"] + sign * 2 * r)
+            self.assertAlmostEqual(out["stock_target_3r"], out["spot"] + sign * 3 * r)
+        else:
+            self.assertNotIn("stock_target_1r", out)
 
     def test_ratios_as_of_after_signal_time_pending(self):
         t = datetime(2026, 11, 3, 10, 0, tzinfo=NY)
