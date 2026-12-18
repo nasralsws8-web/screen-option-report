@@ -1,0 +1,33 @@
+name: Stage package tests
+
+on:
+  push:
+    branches:
+      - main
+      - 'cursor/**'
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  contract-and-recommendation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Run contract tests
+        run: python -m unittest discover -s contract/tests -v
+
+      - name: Run recommendation tests
+        run: python -m unittest discover -s recommendation/tests -v
