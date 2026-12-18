@@ -13,7 +13,13 @@ from aaoifi import (
     FinancialRatios,
     screen_compliance,
 )
-from vwap_signal import Bar, SignalSide, Strength, vwap_volume_signal
+from vwap_signal import (
+    Bar,
+    SignalSide,
+    Strength,
+    stock_targets_from_vwap,
+    vwap_volume_signal,
+)
 
 
 def format_signal_time(signal_time: datetime) -> str:
@@ -90,8 +96,23 @@ def build_stage1_signal(
     )
     if vw.vwap is not None:
         base["vwap"] = vw.vwap
+        # Stage 3 stock plan: stop = VWAP level itself (optional; absent when no VWAP).
+        base["stock_stop"] = vw.vwap
+    if vw.price is not None:
+        # Underlying at signal_time (same value already computed as VWAP result price).
+        base["spot"] = vw.price
     if vw.volume is not None:
         base["volume"] = vw.volume
+    if (
+        vw.signal in (SignalSide.LONG, SignalSide.SHORT)
+        and vw.price is not None
+        and vw.vwap is not None
+    ):
+        targets = stock_targets_from_vwap(vw.price, vw.vwap, vw.signal)
+        if targets is not None:
+            base["stock_target_1r"] = targets[0]
+            base["stock_target_2r"] = targets[1]
+            base["stock_target_3r"] = targets[2]
     notes = [compliance.reason, vw.notes]
     base["notes"] = ";".join(n for n in notes if n)
     return base
