@@ -13,7 +13,8 @@ from __future__ import annotations
 import logging
 import sys
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, time, timezone
+from math import isnan
 from pathlib import Path
 from typing import Any, Optional, Sequence
 from zoneinfo import ZoneInfo
@@ -157,6 +158,32 @@ def parse_option_last_trade(
     return iso, age, None
 
 
+def filter_session_complete_bars(
+    bars: Sequence[Any],
+    *,
+    now: datetime,
+    session_open: time = time(9, 30),
+) -> list:
+    """Keep only today's RTH bars from session open; drop the unfinished minute."""
+    now_ny = _ensure_aware(now).astimezone(MARKET_TZ)
+    day = now_ny.date()
+    open_dt = datetime.combine(day, session_open, tzinfo=MARKET_TZ)
+    # Current minute floor — bar labeled with this stamp is still forming.
+    minute_floor = now_ny.replace(second=0, microsecond=0)
+    out = []
+    for b in bars:
+        ts = _ensure_aware(b.ts).astimezone(MARKET_TZ)
+        if ts.date() != day:
+            continue
+        if ts < open_dt:
+            continue
+        if ts >= minute_floor:
+            continue
+        out.append(b)
+    out.sort(key=lambda x: x.ts)
+    return out
+
+
 def fetch_intraday_bars(
     symbol: str,
     *,
@@ -166,12 +193,14 @@ def fetch_intraday_bars(
     session=None,
 ):
     """
-    Fetch intraday OHLCV bars.
+    Fetch intraday OHLCV bars for today's session only.
 
+    Drops other calendar days and the unfinished current minute bar.
     Returns (bars, stock_quote_timing, last_close).
     """
     from vwap_signal import Bar  # noqa: WPS433 — signal/ on sys.path
 
+    ref = now or datetime.now(MARKET_TZ)
     yt = _yf().Ticker(symbol.upper().strip(), session=session or _yf_session())
     hist = yt.history(period=period, interval=interval)
     if hist is None or hist.empty:
@@ -193,22 +222,53 @@ def fetch_intraday_bars(
                 volume=float(row["Volume"] if "Volume" in row else 0.0),
             )
         )
-    bars.sort(key=lambda b: b.ts)
+    bars = filter_session_complete_bars(bars, now=ref)
+    if not bars:
+        return [], None, None
     last = bars[-1]
     timing = QuoteTiming(
         quote_time=last.ts,
-        age_minutes=quote_age_minutes(last.ts, now=now),
+        age_minutes=quote_age_minutes(last.ts, now=ref),
     )
     return bars, timing, float(last.close)
 
 
+def _clean_num(value: Any) -> Optional[float]:
+    """Coerce to float; map NaN/inf to None so Stage2 liquidity is not fooled."""
+    if value is None:
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    if isnan(num) or num != num:
+        return None
+    # Reject infinities the same way — unknown.
+    if num == float("inf") or num == float("-inf"):
+        return None
+    return num
+
+
 def _row_num(row, *keys: str) -> Optional[float]:
     for key in keys:
-        if key in row and row[key] is not None:
+        present = False
+        raw = None
+        if hasattr(row, "get") and key in row:
+            present = True
+            raw = row.get(key)
+        else:
             try:
-                return float(row[key])
-            except (TypeError, ValueError):
+                raw = row[key]
+                present = True
+            except Exception:
                 continue
+        if not present or raw is None:
+            continue
+        cleaned = _clean_num(raw)
+        if cleaned is not None:
+            return cleaned
+        # Explicit NaN / unusable → treat as missing (None), do not skip to next key.
+        return None
     return None
 
 
@@ -371,3 +431,34 @@ def option_timing_from_candidates(
             "option_last_trade_missing_reason": reason,
         }
     return empty
+
+
+def fetch_option_bid_ask(
+    underlying: str,
+    option_symbol: str,
+    expiry: str,
+    *,
+    session=None,
+) -> tuple[Optional[float], Optional[float]]:
+    """Look up current bid/ask for one OCC symbol on its expiry chain."""
+    yt = _yf().Ticker(str(underlying).upper().strip(), session=session or _yf_session())
+    try:
+        chain = yt.option_chain(str(expiry)[:10])
+    except Exception as exc:
+        logger.warning("option_chain follow-up %s %s: %s", underlying, expiry, exc)
+        return None, None
+    want = str(option_symbol)
+    for frame in (getattr(chain, "calls", None), getattr(chain, "puts", None)):
+        if frame is None:
+            continue
+        try:
+            if frame.empty:
+                continue
+        except Exception:
+            pass
+        for _, row in frame.iterrows():
+            sym = str(row.get("contractSymbol") or row.get("contract_symbol") or "")
+            if sym != want:
+                continue
+            return _row_num(row, "bid", "Bid"), _row_num(row, "ask", "Ask")
+    return None, None

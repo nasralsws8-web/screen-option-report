@@ -92,6 +92,7 @@ def update_outcome(
     outcome=None,
     exit_bid=None,
     exit_spot=None,
+    close_reason=None,
 ):
     """Record a later observation. Raises KeyError if the signal was never logged."""
     rows = load_rows(path)
@@ -108,6 +109,7 @@ def update_outcome(
         outcome=outcome,
         exit_bid=exit_bid,
         exit_spot=exit_spot,
+        close_reason=close_reason,
     )
     rows[found] = updated
     _write_rows(path, rows)

@@ -145,12 +145,23 @@ def build_row(
     return row
 
 
-def apply_observation(row, *, observed_at, outcome=None, exit_bid=None, exit_spot=None):
+def apply_observation(
+    row,
+    *,
+    observed_at,
+    outcome=None,
+    exit_bid=None,
+    exit_spot=None,
+    close_reason=None,
+):
     """Append a follow-up. Entry prices on the row are not rewritten.
 
     When exit_bid is present and the signal quote was trusted, the return
     is ask-at-signal versus that later bid. A positive return is a win,
     otherwise a loss, unless the caller marks the contract expired.
+
+    ``close_reason`` is metadata only (stock_stop / stock_target_3r /
+    expiry_day_last_run) — it does not change return math.
     """
     observed = require_aware(observed_at)
     entry_ask = row.get("option_ask_at_signal")
@@ -159,12 +170,16 @@ def apply_observation(row, *, observed_at, outcome=None, exit_bid=None, exit_spo
         ret = option_return_pct(entry_ask, exit_bid)
 
     label = str(outcome or "").strip().lower() or None
+    # Explicit open stays open (follow-up can still record bid/spot on the
+    # observation). Win/loss math from exit_bid is unchanged when closing.
     if label == "expired":
         final = "expired"
+    elif label == OPEN_OUTCOME:
+        final = OPEN_OUTCOME
+    elif label in CLOSED_OUTCOMES:
+        final = label
     elif ret is not None:
         final = "win" if ret > 0 else "loss"
-    elif label in CLOSED_OUTCOMES or label == OPEN_OUTCOME:
-        final = label
     else:
         final = row.get("outcome") or OPEN_OUTCOME
 
@@ -175,12 +190,21 @@ def apply_observation(row, *, observed_at, outcome=None, exit_bid=None, exit_spo
         "exit_spot": None if exit_spot is None else float(exit_spot),
         "option_return_pct": ret,
     }
+    if close_reason is not None:
+        observation["close_reason"] = str(close_reason)
     history = list(row.get("observations") or [])
     history.append(observation)
     updated = dict(row)
     updated["observations"] = history
     updated["outcome"] = final
-    updated["option_return_pct"] = ret if ret is not None else row.get("option_return_pct")
-    if ret is None and final == OPEN_OUTCOME:
+    if final == OPEN_OUTCOME:
+        # Keep row-level return unset while still open; observation carries snapshot.
         updated["option_return_pct"] = None
+    else:
+        updated["option_return_pct"] = (
+            ret if ret is not None else row.get("option_return_pct")
+        )
+    if close_reason is not None and final != OPEN_OUTCOME:
+        updated["close_reason"] = str(close_reason)
+        updated["closed_at"] = _iso(observed)
     return updated

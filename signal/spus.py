@@ -35,6 +35,7 @@ FALLBACK_URL = (
 )
 
 MAX_LIST_AGE_DAYS = 35
+MIN_EQUITY_TICKERS = 100
 DEFAULT_ARCHIVE_DIR = Path(__file__).resolve().parent / "spus_lists"
 
 _USER_AGENT = (
@@ -190,6 +191,7 @@ def load_spus_snapshot(
     source_url: str = "injected",
     fetch: bool = True,
     max_age_days: int = MAX_LIST_AGE_DAYS,
+    min_equity_tickers: int = MIN_EQUITY_TICKERS,
     timeout: float = 30.0,
 ) -> SpusListSnapshot:
     """
@@ -244,6 +246,12 @@ def load_spus_snapshot(
     status, reason = evaluate_freshness(
         as_of, today=ref_today, max_age_days=max_age_days
     )
+    # Sparse/broken download → unavailable (all pending), not mass reject.
+    if status == "ok" and len(tickers) < int(min_equity_tickers):
+        status = "unavailable"
+        reason = REASON_LIST_UNAVAILABLE
+        tickers = frozenset()
+
     if status == "ok" and as_of is not None:
         try:
             archive_spus_csv(csv_text, as_of, archive_dir=archive_dir)

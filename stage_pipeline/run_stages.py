@@ -19,7 +19,7 @@ import json
 import logging
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, time as dt_time
 from pathlib import Path
 from typing import Any, Iterable, Optional, Sequence
 from zoneinfo import ZoneInfo
@@ -38,8 +38,12 @@ from recommendation.sharia import trading_is_active  # noqa: E402
 from tracking.log import log_recommendation  # noqa: E402
 
 from live_stage1 import build_live_stage1_signal  # noqa: E402
-from spus import load_spus_snapshot  # noqa: E402
+from spus import MIN_EQUITY_TICKERS, load_spus_snapshot  # noqa: E402
 
+from stage_pipeline.follow_up import (  # noqa: E402
+    follow_up_open_recommendations,
+    open_keys_by_symbol_direction,
+)
 from stage_pipeline.yahoo_fetch import (  # noqa: E402
     fetch_intraday_bars,
     fetch_option_candidates,
@@ -69,6 +73,10 @@ OUT_CONTRACT = ROOT / "contract" / "out" / "contracts.jsonl"
 OUT_RECOMMENDATION = ROOT / "recommendation" / "out" / "recommendations.jsonl"
 OUT_TRACKING = ROOT / "tracking" / "out" / "tracking.jsonl"
 
+REC_WINDOW_START = dt_time(9, 35)
+REC_WINDOW_END = dt_time(15, 45)
+MAX_STOCK_QUOTE_AGE_MINUTES = 20.0
+
 
 def _append_jsonl(path: Path, row: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -79,6 +87,11 @@ def _append_jsonl(path: Path, row: dict[str, Any]) -> None:
 
 def _now_ny() -> datetime:
     return datetime.now(MARKET_TZ)
+
+
+def in_recommendation_window(when: datetime) -> bool:
+    t = when.astimezone(MARKET_TZ).time()
+    return REC_WINDOW_START <= t <= REC_WINDOW_END
 
 
 def run_pipeline(
@@ -94,24 +107,30 @@ def run_pipeline(
     spus_csv_text: Optional[str] = None,
     fetch_market: bool = True,
     archive_dir: Optional[Path] = None,
+    min_equity_tickers: int = MIN_EQUITY_TICKERS,
+    follow_up: bool = True,
 ) -> dict[str, Any]:
     """Run stages 1→4 for each ticker. Returns a summary dict."""
     when = signal_time or _now_ny()
     if when.tzinfo is None:
         when = when.replace(tzinfo=MARKET_TZ)
-    run_id = scan_run_id or f"stage_pipeline:{when.astimezone(MARKET_TZ).isoformat(timespec='seconds')}"
+    when = when.astimezone(MARKET_TZ)
+    run_id = scan_run_id or f"stage_pipeline:{when.isoformat(timespec='seconds')}"
+    allow_new_recs = in_recommendation_window(when)
 
     spus = load_spus_snapshot(
-        today=when.astimezone(MARKET_TZ).date(),
+        today=when.date(),
         archive_dir=archive_dir,
         csv_text=spus_csv_text,
         fetch=spus_csv_text is None,
+        min_equity_tickers=min_equity_tickers,
     )
     logger.info(
-        "SPUS status=%s as_of=%s tickers=%d",
+        "SPUS status=%s as_of=%s tickers=%d window=%s",
         spus.status,
         spus.as_of_date,
         len(spus.tickers),
+        allow_new_recs,
     )
 
     summary: dict[str, Any] = {
@@ -119,14 +138,35 @@ def run_pipeline(
         "signal_time": when.isoformat(timespec="seconds"),
         "spus_status": spus.status,
         "spus_as_of": None if spus.as_of_date is None else spus.as_of_date.isoformat(),
+        "spus_ticker_count": len(spus.tickers),
+        "recommendation_window": allow_new_recs,
         "symbols": [],
         "counts": {
             "signals": 0,
             "contracts_passed": 0,
             "recommendations": 0,
             "tracking": 0,
+            "skipped_new_rec": 0,
+            "follow_up": 0,
+            "closed": 0,
         },
+        "follow_up": None,
     }
+
+    if follow_up and fetch_market:
+        fu = follow_up_open_recommendations(
+            tracking_path=Path(tracking_path),
+            recommendation_path=Path(recommendation_path),
+            now=when,
+            delay_between=delay_between,
+        )
+        summary["follow_up"] = fu
+        summary["counts"]["follow_up"] = fu.get("followed", 0)
+        summary["counts"]["closed"] = fu.get("closed", 0)
+
+    open_keys = open_keys_by_symbol_direction(
+        Path(tracking_path), Path(recommendation_path)
+    )
 
     for i, raw_sym in enumerate(tickers):
         sym = str(raw_sym).upper().strip()
@@ -168,6 +208,35 @@ def run_pipeline(
             "recommendation": False,
         }
 
+        skip_reason: Optional[str] = None
+        if not allow_new_recs:
+            skip_reason = "outside_recommendation_window"
+        elif stock_age is not None and float(stock_age) > MAX_STOCK_QUOTE_AGE_MINUTES:
+            skip_reason = "stock_quote_stale"
+        elif signal.get("signal") in ("long", "short") and (
+            sym,
+            str(signal.get("signal")),
+        ) in open_keys:
+            skip_reason = "open_recommendation_exists"
+
+        if skip_reason:
+            symbol_report["skip_new_recommendation"] = skip_reason
+            # Append-only skip marker (Stage1 signal already written above).
+            _append_jsonl(
+                signal_path,
+                {
+                    "signal_id": signal["signal_id"],
+                    "symbol": sym,
+                    "scan_run_id": run_id,
+                    "event": "skip_new_recommendation",
+                    "reason": skip_reason,
+                    "stock_quote_age_minutes": stock_age,
+                },
+            )
+            summary["counts"]["skipped_new_rec"] += 1
+            summary["symbols"].append(symbol_report)
+            continue
+
         candidates: list[dict[str, Any]] = []
         if fetch_market and signal.get("compliance_status") == "pass" and signal.get(
             "signal"
@@ -182,8 +251,8 @@ def run_pipeline(
                 logger.warning("option fetch failed %s: %s", sym, exc)
                 candidates = []
 
-        # Always emit a Stage2 row when Stage1 exists (fail fast if not actionable).
-        # Extra candidate fields (option last-trade) are ignored by Stage2 gates.
+        # Extra candidate fields (option last-trade / NaN→None) ignored by Stage2 gates
+        # except via cleaned volume/OI.
         stage2 = select_contract(signal, candidates)
         stage2_dict = stage2.to_dict()
         if stock_timing is not None:
@@ -217,15 +286,14 @@ def run_pipeline(
                 rec_dict.update(stock_timing.as_dict())
             rec_dict.update(opt_timing)
             rec_dict["scan_run_id"] = run_id
-            # Sharia lock: force inactive logging even if constant flipped by mistake.
             if not trading_is_active():
                 rec_dict["trading_active"] = False
                 rec_dict["inactive_reason"] = stage3_inactive_reason()
             _append_jsonl(recommendation_path, rec_dict)
             summary["counts"]["recommendations"] += 1
             symbol_report["recommendation"] = True
+            open_keys.add((sym, str(rec.signal)))
 
-            # Stage 4: log every recommendation while inactive.
             row = log_recommendation(
                 str(tracking_path),
                 signal_id=rec.signal_id,

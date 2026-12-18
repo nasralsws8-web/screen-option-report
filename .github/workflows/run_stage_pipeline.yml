@@ -55,6 +55,8 @@ jobs:
             tests.test_spus \
             tests.test_stage4_schema \
             tests.test_yahoo_option_timing \
+            tests.test_yahoo_liquidity_nan \
+            tests.test_session_bars_and_follow_up \
             tests.test_pipeline_orchestrator \
             tests.test_tracking \
             tests.test_signal_vwap_pipeline \

@@ -36,6 +36,7 @@ class TestOrchestratorOffline(unittest.TestCase):
                 spus_csv_text=SAMPLE_CSV,
                 fetch_market=False,
                 archive_dir=root / "spus",
+                min_equity_tickers=1,
             )
             self.assertEqual(summary["counts"]["signals"], 2)
             lines = (root / "signals.jsonl").read_text(encoding="utf-8").strip().splitlines()

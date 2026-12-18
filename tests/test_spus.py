@@ -93,6 +93,17 @@ class TestFreshness(unittest.TestCase):
 
 
 class TestLoadSnapshot(unittest.TestCase):
+    def test_sparse_list_is_unavailable_not_mass_reject(self):
+        snap = load_spus_snapshot(
+            today=date(2026, 12, 19),
+            csv_text=SAMPLE_CSV,
+            source_url="fixture",
+            min_equity_tickers=100,
+        )
+        self.assertEqual(snap.status, "unavailable")
+        self.assertEqual(snap.membership("AAPL"), ("pending", REASON_LIST_UNAVAILABLE))
+        self.assertEqual(snap.membership("META"), ("pending", REASON_LIST_UNAVAILABLE))
+
     def test_on_list_and_off_list(self):
         with tempfile.TemporaryDirectory() as tmp:
             snap = load_spus_snapshot(
@@ -100,6 +111,7 @@ class TestLoadSnapshot(unittest.TestCase):
                 archive_dir=Path(tmp),
                 csv_text=SAMPLE_CSV,
                 source_url="fixture",
+                min_equity_tickers=1,
             )
             self.assertEqual(snap.status, "ok")
             self.assertEqual(snap.membership("AAPL"), ("pass", PROVISIONAL_PASS_REASON))
@@ -114,6 +126,7 @@ class TestLoadSnapshot(unittest.TestCase):
             csv_text=stale_csv,
             source_url="fixture",
             archive_dir=Path(tempfile.mkdtemp()),
+            min_equity_tickers=1,
         )
         self.assertEqual(snap.status, "stale")
         for sym in ("AAPL", "NVDA", "META"):
