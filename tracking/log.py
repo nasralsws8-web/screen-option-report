@@ -1,0 +1,95 @@
+"""Append-only JSONL log of Stage4TrackingRow records.
+
+The first write for a signal_id freezes prices at signal time.
+Later calls do not replace those prices.
+"""
+
+import json
+import os
+
+from tracking.rows import apply_observation, build_row
+
+
+def load_rows(path):
+    if not path or not os.path.exists(path):
+        return []
+    rows = []
+    with open(path, encoding="utf-8") as handle:
+        for line in handle:
+            text = line.strip()
+            if not text:
+                continue
+            rows.append(json.loads(text))
+    return rows
+
+
+def _write_rows(path, rows):
+    folder = os.path.dirname(path)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        for row in rows:
+            handle.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")))
+            handle.write("\n")
+
+
+def log_recommendation(
+    path,
+    *,
+    signal_id,
+    signal_time,
+    spot,
+    bid,
+    ask,
+    premium_quality=None,
+    quality_note=None,
+    logged_at=None,
+):
+    """Insert one open row. If signal_id already exists, return it unchanged."""
+    rows = load_rows(path)
+    for existing in rows:
+        if existing.get("signal_id") == str(signal_id).strip():
+            return existing
+    row = build_row(
+        signal_id=signal_id,
+        signal_time=signal_time,
+        spot=spot,
+        bid=bid,
+        ask=ask,
+        premium_quality=premium_quality,
+        quality_note=quality_note,
+        logged_at=logged_at,
+    )
+    rows.append(row)
+    _write_rows(path, rows)
+    return row
+
+
+def update_outcome(
+    path,
+    signal_id,
+    *,
+    observed_at,
+    outcome=None,
+    exit_bid=None,
+    exit_spot=None,
+):
+    """Record a later observation. Raises KeyError if the signal was never logged."""
+    rows = load_rows(path)
+    found = None
+    for index, row in enumerate(rows):
+        if row.get("signal_id") == str(signal_id).strip():
+            found = index
+            break
+    if found is None:
+        raise KeyError(signal_id)
+    updated = apply_observation(
+        rows[found],
+        observed_at=observed_at,
+        outcome=outcome,
+        exit_bid=exit_bid,
+        exit_spot=exit_spot,
+    )
+    rows[found] = updated
+    _write_rows(path, rows)
+    return updated
