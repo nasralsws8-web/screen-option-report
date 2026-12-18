@@ -56,6 +56,39 @@ class TestOrchestratorOffline(unittest.TestCase):
             self.assertEqual(len(contracts), 2)
             self.assertTrue(all(c.get("passed") is False for c in contracts))
 
+    def test_empty_tickers_still_creates_all_four_jsonl_files(self):
+        """No signals written — all four outputs must still exist for git add."""
+        when = datetime(2026, 12, 18, 10, 15, tzinfo=NY)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = {
+                "signal": root / "signals.jsonl",
+                "contract": root / "contracts.jsonl",
+                "recommendation": root / "recs.jsonl",
+                "tracking": root / "tracking.jsonl",
+            }
+            for p in paths.values():
+                self.assertFalse(p.exists())
+            summary = run_pipeline(
+                tickers=[],
+                signal_time=when,
+                scan_run_id="empty-run",
+                delay_between=0,
+                signal_path=paths["signal"],
+                contract_path=paths["contract"],
+                recommendation_path=paths["recommendation"],
+                tracking_path=paths["tracking"],
+                spus_csv_text=SAMPLE_CSV,
+                fetch_market=False,
+                archive_dir=root / "spus",
+                min_equity_tickers=1,
+                follow_up=False,
+            )
+            self.assertEqual(summary["counts"]["signals"], 0)
+            for name, path in paths.items():
+                self.assertTrue(path.is_file(), f"{name} missing: {path}")
+                self.assertEqual(path.read_text(encoding="utf-8"), "")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -87,6 +87,15 @@ def _append_jsonl(path: Path, row: dict[str, Any]) -> None:
         handle.write("\n")
 
 
+def ensure_jsonl_files(*paths: Path) -> None:
+    """Create empty JSONL files (and parents) so git pathspecs never miss."""
+    for path in paths:
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.exists():
+            path.touch()
+
+
 def _now_ny() -> datetime:
     return datetime.now(MARKET_TZ)
 
@@ -108,6 +117,11 @@ def run_pipeline(
     follow_up: bool = True,
 ) -> dict[str, Any]:
     """Run stages 1→4 for each ticker. Returns a summary dict."""
+    # Always materialize the four outputs so the workflow commit pathspecs
+    # succeed even when Stage2/3/4 never write a row.
+    ensure_jsonl_files(
+        signal_path, contract_path, recommendation_path, tracking_path
+    )
     when = signal_time or _now_ny()
     if when.tzinfo is None:
         when = when.replace(tzinfo=MARKET_TZ)
