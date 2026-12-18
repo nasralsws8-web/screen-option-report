@@ -1,4 +1,4 @@
-"""Tests for stock→premium plan and missing Stage1 field detection."""
+"""Tests for stock-level plan (no premium conversion / no delta)."""
 
 from __future__ import annotations
 
@@ -7,127 +7,149 @@ import unittest
 from recommendation.plan import (
     REQUIRED_STOCK_LEVEL_FIELDS,
     PlanLimits,
-    build_stock_linked_plan,
+    PlanRejected,
+    build_stock_plan,
     inspect_stock_levels,
-    reward_risk_ratio,
+    stock_reward_risk,
 )
 
 
-class TestRewardRiskRatio(unittest.TestCase):
-    def test_one_to_one(self):
-        self.assertEqual(reward_risk_ratio(2.0, 3.0, 1.0), 1.0)
+class TestStockRewardRisk(unittest.TestCase):
+    def test_long_one_to_one(self):
+        self.assertEqual(
+            stock_reward_risk(spot=100.0, target=102.0, stop=98.0, side="long"),
+            1.0,
+        )
 
-    def test_two_to_one(self):
-        self.assertEqual(reward_risk_ratio(2.0, 4.0, 1.0), 2.0)
+    def test_long_two_to_one(self):
+        self.assertEqual(
+            stock_reward_risk(spot=100.0, target=104.0, stop=98.0, side="long"),
+            2.0,
+        )
+
+    def test_short_one_to_one(self):
+        self.assertEqual(
+            stock_reward_risk(spot=100.0, target=98.0, stop=102.0, side="short"),
+            1.0,
+        )
 
     def test_zero_when_invalid(self):
-        self.assertEqual(reward_risk_ratio(2.0, 1.5, 1.0), 0.0)
-        self.assertEqual(reward_risk_ratio(2.0, 3.0, 2.5), 0.0)
-        self.assertEqual(reward_risk_ratio(0.0, 3.0, 1.0), 0.0)
+        self.assertEqual(
+            stock_reward_risk(spot=100.0, target=99.0, stop=98.0, side="long"),
+            0.0,
+        )
 
     def test_caps_at_ten(self):
-        self.assertEqual(reward_risk_ratio(1.0, 100.0, 0.9), 10.0)
+        self.assertEqual(
+            stock_reward_risk(spot=100.0, target=200.0, stop=99.0, side="long"),
+            10.0,
+        )
 
 
 class TestInspectStockLevels(unittest.TestCase):
-    def test_required_field_names(self):
-        self.assertEqual(
-            REQUIRED_STOCK_LEVEL_FIELDS,
-            ("spot", "stock_stop", "vwap"),
-        )
+    def test_required_includes_spot_and_vwap(self):
+        self.assertEqual(REQUIRED_STOCK_LEVEL_FIELDS, ("spot", "vwap"))
 
-    def test_all_missing_on_empty(self):
-        gap = inspect_stock_levels()
-        self.assertEqual(gap.missing, ("spot", "stock_stop", "vwap"))
-        self.assertIn("spot", gap.message())
-        self.assertIn("stock_stop", gap.message())
-
-    def test_vwap_alone_still_missing_spot_and_stop(self):
+    def test_spot_missing_message(self):
         gap = inspect_stock_levels(vwap=100.0)
-        self.assertEqual(gap.missing, ("spot", "stock_stop"))
-        self.assertEqual(gap.present, ("vwap",))
+        self.assertIn("spot", gap.missing)
+        self.assertIn("missing spot", gap.message())
 
-    def test_complete_levels(self):
-        gap = inspect_stock_levels(spot=100.0, stock_stop=98.0, vwap=99.0)
+    def test_stock_stop_optional_when_vwap_present(self):
+        gap = inspect_stock_levels(spot=100.0, vwap=98.0)
         self.assertEqual(gap.missing, ())
-        self.assertEqual(set(gap.present), {"spot", "stock_stop", "vwap"})
+        self.assertIn("spot", gap.present)
+        self.assertIn("vwap", gap.present)
+
+    def test_complete_with_explicit_stop(self):
+        gap = inspect_stock_levels(spot=100.0, stock_stop=98.0, vwap=98.0)
+        self.assertEqual(gap.missing, ())
+        self.assertIn("stock_stop", gap.present)
 
 
-class TestBuildStockLinkedPlan(unittest.TestCase):
-    def test_long_rr_varies_with_vwap_extension(self):
-        tight = build_stock_linked_plan(
-            ask=2.0,
-            spot=100.0,
-            stock_stop=98.0,  # 2% risk
-            vwap=99.5,  # small extension
+class TestBuildStockPlan(unittest.TestCase):
+    def test_entry_is_ask_stop_and_targets_are_stock(self):
+        plan = build_stock_plan(
+            ask=2.20,
+            spot=188.5,
+            vwap=185.0,
+            stock_stop=185.0,
             side="long",
         )
-        wide = build_stock_linked_plan(
+        self.assertEqual(plan.entry, 2.20)  # option ask
+        self.assertEqual(plan.stop_loss, 185.0)  # stock
+        # targets = spot + |spot−vwap| × {1,2,3}
+        self.assertEqual(plan.targets, (192.0, 195.5, 199.0))
+        self.assertEqual(plan.reward_risk, (1.0, 2.0, 3.0))
+        self.assertEqual(plan.risk, 3.5)
+        # Must not look like old premium conversion (stop was 1.10 etc.)
+        self.assertGreater(plan.stop_loss, plan.entry)
+
+    def test_no_premium_risk_conversion(self):
+        plan = build_stock_plan(
             ask=2.0,
             spot=100.0,
-            stock_stop=98.0,
-            vwap=96.0,  # larger |spot−vwap|
+            vwap=98.0,
             side="long",
         )
-        self.assertEqual(tight.entry, 2.0)
-        self.assertAlmostEqual(tight.stop_loss, 2.0 * (1 - 0.02), places=4)
-        self.assertGreater(wide.primary_reward_risk, tight.primary_reward_risk)
-        self.assertNotEqual(tight.primary_reward_risk, wide.primary_reward_risk)
+        # Old bug: stop = entry * (1 - stock_risk_frac) = 1.96
+        self.assertNotAlmostEqual(plan.stop_loss, 1.96, places=2)
+        self.assertEqual(plan.stop_loss, 98.0)
 
-    def test_short_stop_above_spot(self):
-        plan = build_stock_linked_plan(
+    def test_short_targets_below_spot(self):
+        plan = build_stock_plan(
             ask=1.95,
             spot=225.0,
+            vwap=230.0,
             stock_stop=230.0,
-            vwap=228.0,
             side="short",
         )
-        self.assertLess(plan.stop_loss, plan.entry)
-        self.assertGreater(plan.targets[0], plan.entry)
-        self.assertGreater(plan.primary_reward_risk, 0)
+        self.assertEqual(plan.entry, 1.95)
+        self.assertEqual(plan.stop_loss, 230.0)
+        self.assertEqual(plan.targets, (220.0, 215.0, 210.0))
+        self.assertEqual(plan.reward_risk, (1.0, 2.0, 3.0))
 
-    def test_rr_matches_formula_for_each_target(self):
-        plan = build_stock_linked_plan(
-            ask=2.2,
-            spot=188.5,
-            stock_stop=185.0,
-            vwap=187.0,
-            side="long",
-        )
-        for target, expected_rr in zip(plan.targets, plan.reward_risk):
-            self.assertEqual(
-                reward_risk_ratio(plan.entry, target, plan.stop_loss),
-                expected_rr,
-            )
-
-    def test_custom_multiples(self):
-        limits = PlanLimits(target_reward_multiples=(1.5, 3.0))
-        plan = build_stock_linked_plan(
-            ask=4.0,
+    def test_rr_varies_with_asymmetric_stop(self):
+        # stock_stop farther than |spot−vwap| → TP1 RR < 1
+        plan = build_stock_plan(
+            ask=2.0,
             spot=100.0,
-            stock_stop=96.0,
-            vwap=100.0,  # no extension → multiples stay 1.5 / 3.0
+            vwap=99.0,  # unit=1
+            stock_stop=97.0,  # risk=3
             side="long",
-            limits=limits,
         )
-        self.assertEqual(len(plan.targets), 2)
-        self.assertAlmostEqual(plan.reward_risk[0], 1.5, places=4)
-        self.assertAlmostEqual(plan.reward_risk[1], 3.0, places=4)
+        self.assertAlmostEqual(plan.targets[0], 101.0, places=4)
+        self.assertAlmostEqual(plan.primary_reward_risk, 1.0 / 3.0, places=4)
+
+    def test_rejects_tiny_spot_vwap_distance(self):
+        with self.assertRaises(PlanRejected) as ctx:
+            build_stock_plan(
+                ask=2.0,
+                spot=100.0,
+                vwap=99.9,  # 0.1% < 0.25% default
+                side="long",
+            )
+        self.assertIn("spot_vwap_distance_too_small", str(ctx.exception))
+
+    def test_min_distance_override_allows_small_extension(self):
+        plan = build_stock_plan(
+            ask=2.0,
+            spot=100.0,
+            vwap=99.9,
+            side="long",
+            limits=PlanLimits(min_spot_vwap_frac=0.0005),
+        )
+        self.assertEqual(plan.entry, 2.0)
+        self.assertGreater(plan.primary_reward_risk, 0)
 
     def test_rejects_bad_side_geometry(self):
         with self.assertRaises(ValueError):
-            build_stock_linked_plan(
-                ask=2.0, spot=100.0, stock_stop=101.0, vwap=99.0, side="long"
+            build_stock_plan(
+                ask=2.0, spot=100.0, vwap=101.0, stock_stop=101.0, side="long"
             )
         with self.assertRaises(ValueError):
-            build_stock_linked_plan(
-                ask=2.0, spot=100.0, stock_stop=99.0, vwap=101.0, side="short"
-            )
-
-    def test_rejects_non_positive_ask(self):
-        with self.assertRaises(ValueError):
-            build_stock_linked_plan(
-                ask=0, spot=100.0, stock_stop=98.0, vwap=99.0, side="long"
+            build_stock_plan(
+                ask=2.0, spot=100.0, vwap=99.0, stock_stop=99.0, side="short"
             )
 
 

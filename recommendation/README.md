@@ -16,38 +16,26 @@ Narrative / Claude explanation is **out of scope** for this package.
 - Every `Stage3Recommendation` has `trading_active: false` and `inactive_reason: "pending_sharia_specialist_ruling"`.
 - An environment variable / `.env` secret **cannot** flip trading on.
 - Enabling requires specialist clearance **and** an explicit, user-reviewed code change to that constant.
-- Numbers may still be computed for review and Stage 4 prep; they must not auto-activate trading.
 
 ## Final grade
 
-`final_grade` = **weaker** of:
+`final_grade` = **weaker** of signal `strength` and `contract_quality` (A–C only for passed Stage 2 contracts, scaled from `GateLimits`). No compensatory scoring.
 
-1. Stage 1 signal `strength` (`A` > `B` > `C` > `D`)
-2. Stage 3 `contract_quality` (**A–C only** for Stage-2-passed contracts)
+## Plan (stock levels — no delta)
 
-No compensatory scoring.
+| Field | Unit | Rule |
+|---|---|---|
+| `entry` | option premium USD/share | Stage 2 `ask` |
+| `stop_loss` | **stock** USD | `stock_stop` (defaults to VWAP) |
+| `targets` | **stock** USD | `spot ± \|spot − VWAP\| × {1,2,3}` |
+| `reward_risk` | stock R:R | `(target − spot) / (spot − stop)` [long], mirrored for short |
 
-`contract_quality` sub-grades (spread / liquidity / premium) are scaled from Stage 2 `GateLimits` (`max_spread_pct`, `min_open_interest`, `prem_min`, `prem_max`). A passed contract never receives `D`.
+**No conversion of stock risk % into option premium stop/target prices.** There is no delta.
 
-## Plan (stock → premium)
+- Reject if `spot` is missing (legacy Stage1).
+- Reject if `|spot − VWAP| / spot` is below `PlanLimits.min_spot_vwap_frac` (default 0.25%) so tiny extensions cannot inflate R:R geometry.
 
-Entry = option `ask` (Stage 4 alignment). Stop and targets are derived from Stage 1 stock levels so reward:risk **varies by opportunity**:
-
-| Stock input | Role |
-|---|---|
-| `spot` | Underlying at `signal_time` |
-| `stock_stop` | Structure / ATR stop on the stock |
-| `vwap` | Directional extension context |
-
-Premium stop scales by `|spot − stock_stop| / spot`. Targets mirror stock-risk multiples adjusted by `|spot − vwap|` so R:R is not fixed at 1.0.
-
-### Stage 1 gap (blocked)
-
-`Stage1Signal` today does **not** carry `spot` or `stock_stop` (`vwap` is optional only). Until Stage 1 emits those fields, `build_recommendation` raises `RecommendationError` listing the exact missing names. This package will **not** invent Stage 1 fields.
-
-## Output fields
-
-`signal_id`, `symbol`, contract identity (`option_symbol`, `right`, `strike`, `expiry`), `entry`, `stop_loss`, `targets`, `reward_risk`, `reward_risk_targets`, `final_grade`, `signal_strength`, `contract_quality`, `trading_active`, `inactive_reason`, quote echoes (`premium`, `bid`, `ask`), `signal`, `signal_time`.
+Fixtures with levels: `fixtures/stage1_with_levels.json`.
 
 ## Run
 
@@ -62,4 +50,4 @@ Secrets: none for fixture runs. Live sources must use `.env` only (never commit 
 
 ## Scope
 
-Primary surface is `recommendation/` (+ its tests). CI workflow wires stage test discovery. Does not modify `signal/`, `contract/` package logic, `tracking/`, dashboard, or BUY gates. Sharia lock stays on.
+`recommendation/` (+ tests) and the stage test workflow. Does not edit `signal/` in this PR. Sharia lock stays on.

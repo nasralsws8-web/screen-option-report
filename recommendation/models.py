@@ -15,6 +15,11 @@ CONTRACT_QUALITY_VALUES = frozenset({"A", "B", "C"})
 class Stage3Recommendation:
     """Stage 3 output: numbers-only recommendation for a passed Stage 2 contract.
 
+    Units:
+    - ``entry``: option ask (USD premium per share)
+    - ``stop_loss`` / ``targets``: **stock** USD levels (exit when stock hits them)
+    - ``reward_risk``: stock reward:risk (no delta / no invented premium stops)
+
     ``trading_active`` is False until the sharia specialist hold is lifted in
     ``recommendation.sharia`` (see README). Numbers may still be computed for
     review / Stage 4 logging prep; they must not auto-activate trading.

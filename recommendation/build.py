@@ -7,13 +7,14 @@ from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence, Union
 
 from contract.models import GateLimits, Stage1Signal, Stage2ContractResult
-from contract.select import load_candidate_fixtures, load_stage1_fixtures, select_contract
+from contract.select import load_candidate_fixtures, select_contract
 
 from .grade import contract_quality_grade, final_grade
 from .models import Stage3Recommendation
 from .plan import (
     PlanLimits,
-    build_stock_linked_plan,
+    PlanRejected,
+    build_stock_plan,
     inspect_stock_levels,
 )
 from .sharia import inactive_reason, trading_is_active
@@ -86,13 +87,11 @@ def _opt_float(value: Any) -> Optional[float]:
 def extract_stock_levels(
     signal: Union[Stage1Signal, Mapping[str, Any]],
 ) -> dict[str, Optional[float]]:
-    """Pull spot / stock_stop / vwap without inventing Stage1 fields.
+    """Pull spot / stock_stop / vwap without inventing Stage1 schema fields.
 
-    Reads optional keys from a raw mapping when present. On a typed
-    ``Stage1Signal``, only ``vwap`` exists today — ``spot`` and ``stock_stop``
-    are not Stage1 fields yet (see MissingStockLevels).
+    Reads optional keys from a raw mapping when present (Stage1 PR will add
+    them to the typed model). ``stock_stop`` defaults to ``vwap`` at plan time.
     """
-    raw: Mapping[str, Any]
     if isinstance(signal, Mapping):
         raw = signal
         typed = Stage1Signal.from_dict(signal)
@@ -103,7 +102,11 @@ def extract_stock_levels(
     spot = _opt_float(
         raw.get("spot", raw.get("price", raw.get("underlying_price")))
     )
+    if spot is None:
+        spot = _opt_float(getattr(typed, "spot", None))
     stock_stop = _opt_float(raw.get("stock_stop", raw.get("stop_stock")))
+    if stock_stop is None:
+        stock_stop = _opt_float(getattr(typed, "stock_stop", None))
     vwap = _opt_float(raw.get("vwap"))
     if vwap is None:
         vwap = typed.vwap
@@ -119,14 +122,15 @@ def build_recommendation(
 ) -> Stage3Recommendation:
     """Consume Stage1 + matching passed Stage2 → Stage3Recommendation.
 
-    Does not modify Stage1/Stage2 shapes. Always stamps ``trading_active``
-    from ``recommendation.sharia`` (currently forced inactive).
-
-    Requires Stage1 stock levels (spot, stock_stop, vwap) for variable R:R.
-    If they are missing, raises ``RecommendationError`` listing exact gaps —
-    Stage 1 must add them; this package will not invent Stage1 fields.
+    Entry = option ask. Stop/targets/R:R are **stock** levels (no premium
+    conversion / no delta). Requires ``spot``; rejects legacy signals without it.
     """
     levels = extract_stock_levels(signal)
+    if levels["spot"] is None:
+        raise RecommendationError(
+            "reject: missing spot (legacy Stage1Signal without underlying "
+            "price at signal_time)"
+        )
     gap = inspect_stock_levels(**levels)
     if gap.missing:
         raise RecommendationError(gap.message())
@@ -159,14 +163,22 @@ def build_recommendation(
     contract = res.contract
     quality = contract_quality_grade(contract, gates)
     grade = final_grade(sig.strength, quality)
-    plan = build_stock_linked_plan(
-        ask=contract.ask,
-        spot=float(levels["spot"]),  # type: ignore[arg-type]
-        stock_stop=float(levels["stock_stop"]),  # type: ignore[arg-type]
-        vwap=float(levels["vwap"]),  # type: ignore[arg-type]
-        side=sig.signal,
-        limits=plan_limits,
-    )
+
+    try:
+        plan = build_stock_plan(
+            ask=contract.ask,
+            spot=float(levels["spot"]),  # type: ignore[arg-type]
+            vwap=float(levels["vwap"]),  # type: ignore[arg-type]
+            side=sig.signal,
+            stock_stop=(
+                None
+                if levels["stock_stop"] is None
+                else float(levels["stock_stop"])
+            ),
+            limits=plan_limits,
+        )
+    except PlanRejected as exc:
+        raise RecommendationError(str(exc)) from exc
 
     active = trading_is_active()
     reason = inactive_reason()
@@ -196,31 +208,40 @@ def build_recommendation(
     )
 
 
+def load_stage1_level_fixtures(
+    path: Optional[Union[str, Path]] = None,
+) -> list[dict[str, Any]]:
+    """Stage1-shaped dicts that include spot / vwap / stock_stop for Stage3 tests."""
+    path = Path(path) if path else FIXTURES_DIR / "stage1_with_levels.json"
+    with open(path, encoding="utf-8") as fh:
+        data = json.load(fh)
+    if not isinstance(data, list):
+        raise ValueError("stage1_with_levels fixtures must be a JSON list")
+    return list(data)
+
+
 def run_fixtures(
     *,
     plan_limits: Optional[PlanLimits] = None,
     gate_limits: Optional[GateLimits] = None,
 ) -> list[Stage3Recommendation]:
-    """Build recommendations for Stage 2 fixture passes when stock levels exist.
-
-    Current Stage1 fixtures omit spot/stock_stop, so this returns [] until
-    Stage 1 emits those fields (or fixture dicts include them).
-    """
-    signals = load_stage1_fixtures()
+    """Build recommendations from recommendation fixtures that carry stock levels."""
+    signals = load_stage1_level_fixtures()
     candidates = load_candidate_fixtures()
     out: list[Stage3Recommendation] = []
-    for sig in signals:
+    for raw in signals:
+        sig = Stage1Signal.from_dict(raw)
         result = select_contract(sig, candidates)
         if not result.passed:
             continue
-        gap = inspect_stock_levels(spot=None, stock_stop=None, vwap=sig.vwap)
-        if gap.missing:
-            continue
-        out.append(
-            build_recommendation(
-                sig, result, plan_limits=plan_limits, gate_limits=gate_limits
+        try:
+            out.append(
+                build_recommendation(
+                    raw, result, plan_limits=plan_limits, gate_limits=gate_limits
+                )
             )
-        )
+        except RecommendationError:
+            continue
     return out
 
 
