@@ -27,13 +27,16 @@ Narrative / Claude explanation is **out of scope** for this package.
 |---|---|---|
 | `entry` | option premium USD/share | Stage 2 `ask` |
 | `stop_loss` | **stock** USD | `stock_stop` (defaults to VWAP) |
-| `targets` | **stock** USD | `spot ± \|spot − VWAP\| × {1,2,3}` |
-| `reward_risk` | stock R:R | `(target − spot) / (spot − stop)` [long], mirrored for short |
+| `targets` | **stock** USD | 1R/2R/3R: `spot ± \|spot − VWAP\| × {1,2,3}` (no new indicators) |
+| `stop_distance_pct` | fraction | `\|spot − VWAP\| / spot` — surfaced on every recommendation |
+| `reward_risk` | stock R:R | Exit-plan geometry only — **not** a quality metric; not used for ranking or `final_grade` |
 
-**No conversion of stock risk % into option premium stop/target prices.** There is no delta.
+`final_grade` = weaker of signal `strength` and `contract_quality` only.
+
+**No conversion of stock risk % into option premium stop/target prices.** There is no delta. Extra target sources (session high, etc.) are deferred until Stage 4 data.
 
 - Reject if `spot` is missing (legacy Stage1).
-- Reject if `|spot − VWAP| / spot` is below `PlanLimits.min_spot_vwap_frac` (default 0.25%) so tiny extensions cannot inflate R:R geometry.
+- Reject if `stop_distance_pct` is below `PlanLimits.min_spot_vwap_frac` (default 0.25%).
 
 Fixtures with levels: `fixtures/stage1_with_levels.json`.
 

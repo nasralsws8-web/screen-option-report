@@ -18,7 +18,10 @@ class Stage3Recommendation:
     Units:
     - ``entry``: option ask (USD premium per share)
     - ``stop_loss`` / ``targets``: **stock** USD levels (exit when stock hits them)
-    - ``reward_risk``: stock reward:risk (no delta / no invented premium stops)
+    - ``stop_distance_pct``: ``|spot − VWAP| / spot`` (fraction; surface clearly)
+    - ``reward_risk``: exit-plan geometry only (1R/2R/3R vs stop). **Not** a
+      quality metric — do not use for ranking or ``final_grade``.
+    - ``final_grade``: weaker of ``signal_strength`` and ``contract_quality`` only
 
     ``trading_active`` is False until the sharia specialist hold is lifted in
     ``recommendation.sharia`` (see README). Numbers may still be computed for
@@ -34,6 +37,7 @@ class Stage3Recommendation:
     entry: float
     stop_loss: float
     targets: Tuple[float, ...]
+    stop_distance_pct: float
     reward_risk: float
     reward_risk_targets: Tuple[float, ...]
     final_grade: str
@@ -58,6 +62,8 @@ class Stage3Recommendation:
             raise ValueError("targets must be non-empty")
         if len(self.reward_risk_targets) != len(self.targets):
             raise ValueError("reward_risk_targets length must match targets")
+        if float(self.stop_distance_pct) < 0:
+            raise ValueError("stop_distance_pct must be >= 0")
         if self.trading_active and self.inactive_reason:
             raise ValueError("active recommendation cannot carry inactive_reason")
         if not self.trading_active and not self.inactive_reason:
@@ -90,6 +96,7 @@ class Stage3Recommendation:
             entry=float(data["entry"]),
             stop_loss=float(data["stop_loss"]),
             targets=tuple(float(x) for x in targets),
+            stop_distance_pct=float(data["stop_distance_pct"]),
             reward_risk=float(data["reward_risk"]),
             reward_risk_targets=tuple(float(x) for x in rr_targets),
             final_grade=str(data["final_grade"]).upper(),

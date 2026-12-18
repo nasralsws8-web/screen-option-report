@@ -161,6 +161,8 @@ def build_recommendation(
         raise RecommendationError("signal strength 'none' cannot be graded")
 
     contract = res.contract
+    # final_grade = weaker(signal strength, contract quality) only.
+    # reward_risk / stop_distance_pct are exit-plan numbers — not quality inputs.
     quality = contract_quality_grade(contract, gates)
     grade = final_grade(sig.strength, quality)
 
@@ -193,6 +195,7 @@ def build_recommendation(
         entry=plan.entry,
         stop_loss=plan.stop_loss,
         targets=plan.targets,
+        stop_distance_pct=plan.stop_distance_pct,
         reward_risk=plan.primary_reward_risk,
         reward_risk_targets=plan.reward_risk,
         final_grade=grade,

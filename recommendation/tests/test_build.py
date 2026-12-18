@@ -96,11 +96,37 @@ class TestBuildRecommendation(unittest.TestCase):
         self.assertEqual(rec.entry, 2.20)  # option ask
         self.assertEqual(rec.stop_loss, 185.0)  # stock VWAP stop
         self.assertEqual(rec.targets, (192.0, 195.5, 199.0))
+        self.assertAlmostEqual(rec.stop_distance_pct, 3.5 / 188.5, places=6)
         self.assertEqual(rec.reward_risk, 1.0)
         self.assertEqual(rec.reward_risk_targets, (1.0, 2.0, 3.0))
         self.assertIn(rec.contract_quality, ("A", "B", "C"))
         self.assertFalse(rec.trading_active)
         self.assertEqual(rec.inactive_reason, INACTIVE_REASON)
+        # stop_distance_pct must appear in the serialized output
+        self.assertIn("stop_distance_pct", rec.to_dict())
+        self.assertAlmostEqual(
+            rec.to_dict()["stop_distance_pct"], rec.stop_distance_pct, places=6
+        )
+
+    def test_final_grade_ignores_reward_risk(self):
+        """final_grade = weaker(strength, contract_quality) only — not R:R."""
+        quote = dict(
+            bid=2.17,
+            ask=2.20,
+            spread=0.03,
+            premium=2.185,
+            open_interest=8000,
+        )
+        raw_a = _levels(strength="A", spot=100.0, vwap=98.0, stock_stop=98.0)
+        raw_d = _levels(strength="D", spot=100.0, vwap=98.0, stock_stop=98.0)
+        sig_a = Stage1Signal.from_dict(raw_a)
+        sig_d = Stage1Signal.from_dict(raw_d)
+        rec_a = build_recommendation(raw_a, _passed_result(sig_a, **quote))
+        rec_d = build_recommendation(raw_d, _passed_result(sig_d, **quote))
+        self.assertEqual(rec_a.reward_risk, rec_d.reward_risk)
+        self.assertEqual(rec_a.stop_distance_pct, rec_d.stop_distance_pct)
+        self.assertEqual(rec_a.final_grade, "A")
+        self.assertEqual(rec_d.final_grade, "D")
 
     def test_tiny_extension_rejected(self):
         raw = _levels(spot=100.0, vwap=99.9, stock_stop=99.9)

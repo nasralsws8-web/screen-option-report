@@ -38,12 +38,17 @@ class PlanLimits:
 
 @dataclass(frozen=True)
 class StockPlan:
-    """Numbers-only plan: option entry + stock exit levels."""
+    """Numbers-only plan: option entry + stock exit levels.
+
+    ``reward_risk`` is exit-plan geometry only (1R/2R/3R vs stop). It is **not**
+    a quality metric and must not feed ``final_grade`` or ranking.
+    """
 
     entry: float  # option ask (premium USD/share)
     stop_loss: float  # stock USD
-    targets: Tuple[float, ...]  # stock USD
-    reward_risk: Tuple[float, ...]  # stock R:R per target
+    targets: Tuple[float, ...]  # stock USD (1R/2R/3R from |spot−VWAP|)
+    reward_risk: Tuple[float, ...]  # stock R:R per target (geometry only)
+    stop_distance_pct: float  # |spot − VWAP| / spot (fraction, e.g. 0.0185 = 1.85%)
     risk: float  # |spot − stock_stop| in stock USD
     stock_spot: float
     stock_stop: float
@@ -190,13 +195,14 @@ def build_stock_plan(
         raise ValueError(f"side must be long or short, got {side!r}")
 
     unit = abs(spot_f - vwap_f)
+    stop_distance_pct = unit / spot_f
     min_frac = float(limits.min_spot_vwap_frac)
     if min_frac < 0:
         raise ValueError("min_spot_vwap_frac must be >= 0")
-    if spot_f > 0 and (unit / spot_f) < min_frac:
+    if stop_distance_pct < min_frac:
         raise PlanRejected(
             f"reject: spot_vwap_distance_too_small "
-            f"(|spot−vwap|/spot={unit / spot_f:.6f} < {min_frac})"
+            f"(stop_distance_pct={stop_distance_pct:.6f} < {min_frac})"
         )
 
     if side_l == "long":
@@ -234,6 +240,7 @@ def build_stock_plan(
         stop_loss=stop_r,
         targets=targets,
         reward_risk=reward_risk,
+        stop_distance_pct=round(stop_distance_pct, 6),
         risk=_round_px(stock_risk),
         stock_spot=_round_px(spot_f),
         stock_stop=stop_r,

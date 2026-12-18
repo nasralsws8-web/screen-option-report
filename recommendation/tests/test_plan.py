@@ -81,9 +81,19 @@ class TestBuildStockPlan(unittest.TestCase):
         # targets = spot + |spot−vwap| × {1,2,3}
         self.assertEqual(plan.targets, (192.0, 195.5, 199.0))
         self.assertEqual(plan.reward_risk, (1.0, 2.0, 3.0))
+        self.assertAlmostEqual(plan.stop_distance_pct, 3.5 / 188.5, places=6)
         self.assertEqual(plan.risk, 3.5)
         # Must not look like old premium conversion (stop was 1.10 etc.)
         self.assertGreater(plan.stop_loss, plan.entry)
+
+    def test_stop_distance_pct_formula(self):
+        plan = build_stock_plan(
+            ask=1.5,
+            spot=100.0,
+            vwap=98.0,
+            side="long",
+        )
+        self.assertAlmostEqual(plan.stop_distance_pct, 0.02, places=6)
 
     def test_no_premium_risk_conversion(self):
         plan = build_stock_plan(
