@@ -10,6 +10,11 @@ on:
     - cron: '3 16 * * 1-5'
       timezone: America/New_York
   workflow_dispatch:
+    inputs:
+      force:
+        description: 'Run even outside the NYSE session (holiday / after close)'
+        required: false
+        default: 'false'
 
 concurrency:
   # Separate from repo-csv-writes so this does not contend with the legacy screener.
@@ -33,15 +38,15 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: NY session-hours soft gate (full_scan)
+      - name: NYSE session gate (holidays + early close; dispatch too)
         id: ny_gate
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.force }}" = "true" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
-            echo "now_ny=workflow_dispatch" >> "$GITHUB_OUTPUT"
-            echo "Manual dispatch — bypass NY gate"
+            echo "now_ny=workflow_dispatch_force" >> "$GITHUB_OUTPUT"
+            echo "Manual dispatch with force=true — bypass session gate"
           else
-            python .github/scripts/ny_schedule_gate.py --kind full_scan
+            python -m stage_pipeline.session_gate
           fi
 
       - name: Install dependencies
@@ -60,6 +65,7 @@ jobs:
             tests.test_pipeline_orchestrator \
             tests.test_tracking \
             tests.test_signal_vwap_pipeline \
+            tests.test_stage_session_gate \
             -v
 
       - name: Run experimental stage pipeline
