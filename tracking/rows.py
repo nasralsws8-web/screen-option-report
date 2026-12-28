@@ -236,6 +236,12 @@ def apply_observation(
         updated["exit_bid_lag_minutes"] = float(exit_bid_lag_minutes)
     if exit_price_delayed is not None:
         updated["exit_price_delayed"] = bool(exit_price_delayed)
+    if final != OPEN_OUTCOME and exit_bid is None:
+        # Closed without an exit bid: do not carry the previous open
+        # observation's bid timing, or the row looks like a timely exit.
+        updated.pop("exit_bid_observed_at", None)
+        updated.pop("exit_bid_lag_minutes", None)
+        updated["exit_price_delayed"] = None
     if close_reason is not None and final != OPEN_OUTCOME:
         updated["close_reason"] = str(close_reason)
         if level_hit_at is not None:
