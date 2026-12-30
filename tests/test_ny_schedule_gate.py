@@ -146,6 +146,17 @@ class TestPrebreakoutGithubSchedule(unittest.TestCase):
         self.assertIn("python -m stage_pipeline.session_gate", yml)
         self.assertNotIn("ny_schedule_gate.py", yml)
 
+    def test_prebreakout_has_own_concurrency_group(self):
+        pre = workflow_text("run_stock_prebreakout.yml")
+        self.assertIn("group: prebreakout-csv-writes", pre)
+        self.assertNotIn("group: repo-csv-writes", pre)
+        screener = workflow_text("run_screener.yml")
+        price = workflow_text("price_update.yml")
+        self.assertIn("group: repo-csv-writes", screener)
+        self.assertIn("group: repo-csv-writes", price)
+        self.assertNotIn("group: prebreakout-csv-writes", screener)
+        self.assertNotIn("group: prebreakout-csv-writes", price)
+
 
 if __name__ == "__main__":
     unittest.main()

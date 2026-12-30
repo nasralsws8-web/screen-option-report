@@ -17,7 +17,8 @@ on:
         default: false
 
 concurrency:
-  group: repo-csv-writes
+  # Own CSV files only — do not share repo-csv-writes with screener / price_update.
+  group: prebreakout-csv-writes
   cancel-in-progress: false
 
 permissions:
