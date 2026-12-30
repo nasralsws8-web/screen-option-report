@@ -102,16 +102,82 @@ class TestSkipExpiredFinalLookups(unittest.TestCase):
         with patch("outcome_tracker.market_option_quote", return_value=(None, "")) as quote:
             first = enrich_expiry_option_premiums(df, hist_cache={}, cache={})
         self.assertEqual(quote.call_count, 1)
-        self.assertEqual(str(first.at[0, "expiry_premium_source"]), "unavailable")
+        self.assertTrue(
+            pd.isna(first.at[0, "expiry_premium_source"])
+            or first.at[0, "expiry_premium_source"] in ("", None)
+        )
         self.assertEqual(str(first.at[0, "status"]), "expired")
         self.assertTrue(pd.isna(first.at[0, "expiry_premium"]) or first.at[0, "expiry_premium"] in ("", None))
 
+        os.environ["EOD_RUN"] = "true"
+        with patch("outcome_tracker.market_option_quote", return_value=(None, "")) as quote_eod:
+            eod = enrich_expiry_option_premiums(first, hist_cache={}, cache={})
+        self.assertEqual(quote_eod.call_count, 1)
+        self.assertEqual(str(eod.at[0, "expiry_premium_source"]), "unavailable")
+        self.assertEqual(str(eod.at[0, "status"]), "expired")
+
+        os.environ.pop("EOD_RUN", None)
         with patch("outcome_tracker.market_option_quote") as quote2:
-            second = enrich_expiry_option_premiums(first, hist_cache={}, cache={})
-            enrich_market_exit_premiums(second, cache={})
+            second = enrich_expiry_option_premiums(eod, hist_cache={}, cache={})
         quote2.assert_not_called()
         self.assertEqual(str(second.at[0, "expiry_premium_source"]), "unavailable")
         self.assertEqual(len(second), 1)
+
+    def test_session_stock_price_failure_does_not_change_row(self):
+        today = datetime.now().date()
+        row = _row(
+            status="expired",
+            expiry=(today - timedelta(days=1)).isoformat(),
+            expiry_premium=None,
+            expiry_premium_source="",
+            option_pnl_expiry_pct=None,
+        )
+        df = pd.DataFrame([row])
+        with patch("outcome_tracker.market_option_quote", return_value=(None, "")):
+            out = enrich_expiry_option_premiums(df, hist_cache={}, cache={})
+        self.assertTrue(
+            pd.isna(out.at[0, "expiry_premium_source"])
+            or out.at[0, "expiry_premium_source"] in ("", None)
+        )
+        self.assertTrue(pd.isna(out.at[0, "expiry_premium"]) or out.at[0, "expiry_premium"] in ("", None))
+        self.assertEqual(str(out.at[0, "status"]), "expired")
+
+        os.environ["EOD_RUN"] = "true"
+        with patch("outcome_tracker.market_option_quote", return_value=(0.55, "theta")) as quote:
+            eod = enrich_expiry_option_premiums(out, hist_cache={}, cache={})
+        quote.assert_called()
+        self.assertEqual(str(eod.at[0, "expiry_premium_source"]), "theta")
+        self.assertEqual(float(eod.at[0, "expiry_premium"]), 0.55)
+
+    def test_session_exit_lookup_uses_exit_price_not_expiry_price(self):
+        today = datetime.now().date()
+        missing_exit = _row(
+            expiry=(today - timedelta(days=10)).isoformat(),
+            expiry_premium=0.40,
+            expiry_premium_source="market",
+            exit_premium=None,
+            exit_premium_source="",
+        )
+        df = pd.DataFrame([missing_exit])
+        with patch("outcome_tracker.market_option_quote", return_value=(1.25, "yahoo")) as quote:
+            out = enrich_market_exit_premiums(df, cache={})
+        quote.assert_called()
+        self.assertEqual(float(out.at[0, "exit_premium"]), 1.25)
+        self.assertEqual(str(out.at[0, "exit_premium_source"]), "market")
+
+        recorded_exit = _row(
+            expiry=(today - timedelta(days=10)).isoformat(),
+            expiry_premium=None,
+            expiry_premium_source="",
+            exit_premium=1.10,
+            exit_premium_source="market",
+        )
+        df2 = pd.DataFrame([recorded_exit])
+        with patch("outcome_tracker.market_option_quote") as quote2:
+            kept = enrich_market_exit_premiums(df2, cache={})
+        quote2.assert_not_called()
+        self.assertEqual(float(kept.at[0, "exit_premium"]), 1.10)
+        self.assertEqual(str(kept.at[0, "exit_premium_source"]), "market")
 
 
 class TestEodThetaRefresh(unittest.TestCase):
@@ -130,7 +196,6 @@ class TestEodThetaRefresh(unittest.TestCase):
         df = pd.DataFrame([row])
         with patch("outcome_tracker.market_option_quote") as quote:
             enrich_expiry_option_premiums(df.copy(), hist_cache={}, cache={})
-            enrich_market_exit_premiums(df.copy(), cache={})
         quote.assert_not_called()
 
     def test_eod_retries_market_intrinsic_and_estimate(self):
@@ -214,6 +279,43 @@ class TestEodThetaRefresh(unittest.TestCase):
             again = enrich_expiry_option_premiums(out, hist_cache={}, cache={})
         quote2.assert_not_called()
         self.assertEqual(str(again.at[0, "expiry_theta_refresh"]), "stopped")
+
+    def test_eod_stock_price_failure_inside_window_does_not_mark_unavailable(self):
+        os.environ["EOD_RUN"] = "true"
+        today = datetime.now().date()
+        row = _row(
+            status="expired",
+            expiry=(today - timedelta(days=1)).isoformat(),
+            expiry_premium=None,
+            expiry_premium_source="",
+            option_pnl_expiry_pct=None,
+        )
+        df = pd.DataFrame([row])
+        with patch("outcome_tracker.market_option_quote", return_value=(None, "")) as quote:
+            out = enrich_expiry_option_premiums(df, hist_cache={}, cache={})
+        quote.assert_called()
+        self.assertTrue(
+            pd.isna(out.at[0, "expiry_premium_source"])
+            or out.at[0, "expiry_premium_source"] in ("", None)
+        )
+
+    def test_eod_marks_unavailable_after_3_day_window(self):
+        os.environ["EOD_RUN"] = "true"
+        today = datetime.now().date()
+        row = _row(
+            status="expired",
+            expiry=(today - timedelta(days=4)).isoformat(),
+            expiry_premium=None,
+            expiry_premium_source="",
+            option_pnl_expiry_pct=None,
+        )
+        df = pd.DataFrame([row])
+        with patch("outcome_tracker.market_option_quote", return_value=(None, "")) as quote:
+            out = enrich_expiry_option_premiums(df, hist_cache={}, cache={})
+        quote.assert_called()
+        self.assertEqual(str(out.at[0, "expiry_premium_source"]), "unavailable")
+        self.assertEqual(str(out.at[0, "status"]), "expired")
+        self.assertEqual(len(out), 1)
 
 
 if __name__ == "__main__":
