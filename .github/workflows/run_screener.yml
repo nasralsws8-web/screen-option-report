@@ -1,16 +1,16 @@
-name: Options Screener Full Scan (every 15m market hours)
+name: Options Screener Full Scan (cron-job.org)
 
+# Clock is cron-job.org workflow_dispatch, not GitHub schedule.
+# GitHub schedule starts at unpredictable times and can collide on repo-csv-writes.
+# Approved America/New_York times: 09:00/15/30/45, then every 30m from 10:00 through 16:00.
 on:
-  schedule:
-    # Native America/New_York cron (DST-aware since Mar 2026). Cadence only —
-    # optional soft gate checks session hours with late tolerance (never minute%N).
-    - cron: '*/5 9 * * 1-5'
-      timezone: America/New_York
-    - cron: '*/15 10-15 * * 1-5'
-      timezone: America/New_York
-    - cron: '0 16 * * 1-5'
-      timezone: America/New_York
   workflow_dispatch:
+    inputs:
+      force:
+        description: 'Run even outside the NYSE session (holiday / after close)'
+        type: boolean
+        required: false
+        default: false
 
 concurrency:
   # نفس مجموعة كتّاب CSV (مع price_update / EOD) — يمنع سباق الكتابة على النتائج
@@ -34,13 +34,13 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: NY session-hours soft gate (full_scan)
+      - name: NYSE session gate (holidays + early close; dispatch too)
         id: ny_gate
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.force }}" = "true" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
-            echo "now_ny=workflow_dispatch" >> "$GITHUB_OUTPUT"
-            echo "Manual dispatch — bypass NY gate"
+            echo "now_ny=workflow_dispatch_force" >> "$GITHUB_OUTPUT"
+            echo "Manual dispatch with force=true — bypass session gate"
           else
             python .github/scripts/ny_schedule_gate.py --kind full_scan
           fi

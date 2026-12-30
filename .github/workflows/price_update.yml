@@ -1,15 +1,16 @@
-name: Price Update (Every 5 min during market hours)
+name: Price Update (cron-job.org)
 
-# ملاحظة: GitHub Actions لا يضمن جدولة كل دقيقة (الحد العملي ≈ 5 دقائق).
-# لتحديث كل دقيقة ثابت: شغّل scripts/vps_minute_update.sh على VPS.
-# سوق الساعة: cron بـ timezone America/New_York + بوابة ساعات جلسة متسامحة للتأخير.
+# Clock is cron-job.org workflow_dispatch, not GitHub schedule.
+# GitHub schedule starts at unpredictable times and can collide with the screener
+# on repo-csv-writes. Approved America/New_York times: :14 and :44 from 10:14 through 15:44.
 on:
-  schedule:
-    - cron: '*/5 10-15 * * 1-5'
-      timezone: America/New_York
-    - cron: '0 16 * * 1-5'
-      timezone: America/New_York
   workflow_dispatch:
+    inputs:
+      force:
+        description: 'Run even outside the NYSE session (holiday / after close)'
+        type: boolean
+        required: false
+        default: false
 
 concurrency:
   group: repo-csv-writes
@@ -33,13 +34,13 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: NY session-hours soft gate (price_update)
+      - name: NYSE session gate (holidays + early close; dispatch too)
         id: ny_gate
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.force }}" = "true" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
-            echo "now_ny=workflow_dispatch" >> "$GITHUB_OUTPUT"
-            echo "Manual dispatch — bypass NY gate"
+            echo "now_ny=workflow_dispatch_force" >> "$GITHUB_OUTPUT"
+            echo "Manual dispatch with force=true — bypass session gate"
           else
             python .github/scripts/ny_schedule_gate.py --kind price_update
           fi
