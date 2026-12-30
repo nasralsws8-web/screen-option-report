@@ -187,6 +187,48 @@ class TestLog(unittest.TestCase):
             self.assertEqual(row["outcome"], "expired")
             self.assertLess(row["option_return_pct"], 0)
 
+    def test_close_without_exit_bid_drops_stale_bid_timing(self):
+        # Seen 2026-12-28 (MRVL/MSFT calls): open observation had a bid with
+        # exit_price_delayed=false, then the stock-stop close had no bid. The
+        # closed row kept exit_price_delayed=false from the open observation.
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "log.jsonl")
+            log_recommendation(
+                path,
+                signal_id=SIGNAL,
+                signal_time=WHEN,
+                spot=100,
+                bid=2.0,
+                ask=2.1,
+                premium_quality="market",
+                logged_at=WHEN,
+            )
+            update_outcome(
+                path,
+                SIGNAL,
+                observed_at=LATER,
+                outcome="open",
+                exit_bid=2.0,
+                exit_bid_observed_at=LATER,
+                exit_price_delayed=False,
+            )
+            row = update_outcome(
+                path,
+                SIGNAL,
+                observed_at="2026-11-11T10:00:00-05:00",
+                outcome="loss",
+                exit_bid=None,
+                close_reason="stock_stop",
+                level_hit_at="2026-11-11T09:55:00-05:00",
+            )
+            self.assertEqual(row["outcome"], "loss")
+            self.assertIsNone(row["option_return_pct"])
+            self.assertIsNone(row["exit_price_delayed"])
+            self.assertNotIn("exit_bid_observed_at", row)
+            self.assertNotIn("exit_bid_lag_minutes", row)
+            # Open observation history is untouched.
+            self.assertFalse(row["observations"][0]["exit_price_delayed"])
+
 
 class TestPerformance(unittest.TestCase):
     def test_untrusted_win_does_not_enter_the_median(self):
