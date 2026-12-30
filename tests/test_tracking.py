@@ -306,5 +306,71 @@ class TestPerformance(unittest.TestCase):
             self.assertEqual(report["wins"], 0)
 
 
+class TestOpenRecommendationSymbols(unittest.TestCase):
+    def test_open_long_counts_symbol_regardless_of_later_short(self):
+        from tracking.open_recs import open_recommendation_symbols
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rec_path = os.path.join(tmp, "recs.jsonl")
+            track_path = os.path.join(tmp, "tracking.jsonl")
+            with open(rec_path, "w", encoding="utf-8") as handle:
+                handle.write(
+                    json.dumps(
+                        {
+                            "signal_id": "AMD:long",
+                            "symbol": "AMD",
+                            "signal": "long",
+                        }
+                    )
+                    + "\n"
+                )
+            log_recommendation(
+                track_path,
+                signal_id="AMD:long",
+                signal_time=WHEN,
+                spot=150,
+                bid=2.1,
+                ask=2.2,
+                premium_quality="market",
+                logged_at=WHEN,
+            )
+            symbols = open_recommendation_symbols(track_path, rec_path)
+            self.assertEqual(symbols, {"AMD"})
+
+    def test_closed_row_does_not_keep_symbol_open(self):
+        from tracking.open_recs import open_recommendation_symbols
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rec_path = os.path.join(tmp, "recs.jsonl")
+            track_path = os.path.join(tmp, "tracking.jsonl")
+            with open(rec_path, "w", encoding="utf-8") as handle:
+                handle.write(
+                    json.dumps(
+                        {
+                            "signal_id": SIGNAL,
+                            "symbol": "NVDA",
+                            "signal": "long",
+                        }
+                    )
+                    + "\n"
+                )
+            log_recommendation(
+                track_path,
+                signal_id=SIGNAL,
+                signal_time=WHEN,
+                spot=190,
+                bid=2.1,
+                ask=2.2,
+                premium_quality="market",
+                logged_at=WHEN,
+            )
+            update_outcome(
+                track_path, SIGNAL, observed_at=LATER, outcome="win", exit_bid=3.0
+            )
+            self.assertEqual(
+                open_recommendation_symbols(track_path, rec_path), set()
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

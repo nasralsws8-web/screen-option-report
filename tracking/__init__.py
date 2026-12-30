@@ -7,6 +7,7 @@ left out of performance.
 """
 
 from tracking.log import load_rows, log_recommendation, update_outcome
+from tracking.open_recs import open_recommendation_symbols
 from tracking.performance import performance_report
 from tracking.trust import assess_prices
 
@@ -14,6 +15,7 @@ __all__ = [
     "assess_prices",
     "load_rows",
     "log_recommendation",
+    "open_recommendation_symbols",
     "performance_report",
     "update_outcome",
 ]
