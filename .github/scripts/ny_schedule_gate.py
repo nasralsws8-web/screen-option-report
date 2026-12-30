@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """
-America/New_York soft session-hours gate for GitHub Actions.
+America/New_York session gate for the legacy GitHub Actions workflows.
 
 Prefer native workflow `timezone: America/New_York` on cron entries.
-This backup gate only checks weekday + session hours with late tolerance
-(default 10 minutes). It must NEVER require exact minute alignment —
-Actions often starts 1–10 minutes after the cron minute.
+This gate checks the NYSE calendar (weekends, holidays, that day's close)
+plus each workflow's session hours with late tolerance (default 10 minutes).
+It must NEVER require exact minute alignment — Actions often starts 1–10
+minutes after the cron minute.
 
-Prefers canonical `signal/schedule.py` when present; otherwise uses the
-inlined session-hours fallback below.
+Uses `stage_pipeline.nyse_calendar` (stdlib only; safe before pip install).
+Does not change screener, Telegram, or stage calculation logic.
 """
 
 from __future__ import annotations
@@ -20,67 +21,83 @@ from datetime import datetime, time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from stage_pipeline.nyse_calendar import (  # noqa: E402
+    is_trading_day,
+    session_close_time,
+)
+
 NY = ZoneInfo("America/New_York")
 LATE_TOLERANCE_MINUTES = 10
+
+KIND_START = {
+    "full_scan": time(9, 0),
+    "price_update": time(10, 0),
+    "prebreakout": time(8, 0),
+}
+EOD_ANCHORS = (time(16, 30), time(17, 30))
+KINDS = ("full_scan", "price_update", "eod", "prebreakout")
 
 
 def _clock_minutes(t: time) -> int:
     return t.hour * 60 + t.minute
 
 
-def _fallback_should_run(kind: str, now: datetime | None) -> bool:
-    local = now or datetime.now(NY)
-    if local.tzinfo is None:
-        local = local.replace(tzinfo=NY)
-    else:
-        local = local.astimezone(NY)
-    if local.weekday() >= 5:
-        return False
-    mins = _clock_minutes(local.time().replace(second=0, microsecond=0))
-    tol = LATE_TOLERANCE_MINUTES
-
-    if kind == "full_scan":
-        # 09:00–16:00 ET + late tolerance (no minute%N)
-        return _clock_minutes(time(9, 0)) <= mins <= _clock_minutes(time(16, 0)) + tol
-    if kind == "price_update":
-        return _clock_minutes(time(10, 0)) <= mins <= _clock_minutes(time(16, 0)) + tol
-    if kind == "eod":
-        for anchor in (time(16, 30), time(17, 30)):
-            a = _clock_minutes(anchor)
-            if a <= mins <= a + tol:
-                return True
-        return False
-    raise SystemExit(f"unknown kind: {kind}")
+def _to_ny(now: datetime | None) -> datetime:
+    if now is None:
+        return datetime.now(NY)
+    if now.tzinfo is None:
+        return now.replace(tzinfo=NY)
+    return now.astimezone(NY)
 
 
 def should_run(kind: str, now: datetime | None = None) -> bool:
-    signal_sched = Path("signal/schedule.py")
-    if signal_sched.is_file():
-        sys.path.insert(0, str(Path("signal").resolve()))
-        try:
-            from schedule import should_run as canonical  # type: ignore
+    """True when this workflow may run at `now` on the NYSE calendar."""
+    if kind not in KINDS:
+        raise ValueError(f"unknown kind: {kind}")
 
-            return bool(canonical(kind, now))
-        except Exception as exc:  # pragma: no cover
-            print(f"warn: signal.schedule failed ({exc}); using fallback", file=sys.stderr)
-    return _fallback_should_run(kind, now)
+    local = _to_ny(now)
+    day = local.date()
+    if not is_trading_day(day):
+        return False
+
+    close = session_close_time(day)
+    if close is None:
+        return False
+
+    mins = _clock_minutes(local.time().replace(second=0, microsecond=0))
+    tol = LATE_TOLERANCE_MINUTES
+    close_m = _clock_minutes(close)
+
+    if kind in KIND_START:
+        start_m = _clock_minutes(KIND_START[kind])
+        return start_m <= mins <= close_m + tol
+
+    # EOD stays on its post-close anchors. Early-close days still use 16:30
+    # and 17:30 because those times remain after a 13:00 close.
+    for anchor in EOD_ANCHORS:
+        a = _clock_minutes(anchor)
+        if a <= mins <= a + tol:
+            return True
+    return False
 
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser()
-    p.add_argument("--kind", required=True, choices=["full_scan", "price_update", "eod"])
+    p.add_argument("--kind", required=True, choices=list(KINDS))
     p.add_argument("--now", default=None, help="ISO-8601 override")
     args = p.parse_args(argv)
     now = datetime.fromisoformat(args.now) if args.now else None
     run = should_run(args.kind, now)
-    local = now or datetime.now(NY)
-    if local.tzinfo is None:
-        local = local.replace(tzinfo=NY)
-    else:
-        local = local.astimezone(NY)
+    local = _to_ny(now)
+    close = session_close_time(local.date())
+    close_s = close.strftime("%H:%M") if close else "closed"
     print(
         f"ny_schedule_gate kind={args.kind} run={str(run).lower()} "
-        f"now_ny={local.isoformat()} late_tol={LATE_TOLERANCE_MINUTES}m"
+        f"now_ny={local.isoformat()} close_ny={close_s} late_tol={LATE_TOLERANCE_MINUTES}m"
     )
     out = os.environ.get("GITHUB_OUTPUT")
     if out:
