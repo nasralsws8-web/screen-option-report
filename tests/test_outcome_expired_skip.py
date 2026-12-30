@@ -114,5 +114,71 @@ class TestSkipExpiredFinalLookups(unittest.TestCase):
         self.assertEqual(len(second), 1)
 
 
+class TestEodThetaRefresh(unittest.TestCase):
+    def tearDown(self):
+        os.environ.pop("EOD_RUN", None)
+
+    def test_eod_skips_theta_source(self):
+        os.environ["EOD_RUN"] = "true"
+        today = datetime.now().date()
+        row = _row(
+            expiry=(today - timedelta(days=1)).isoformat(),
+            expiry_premium=0.40,
+            expiry_premium_source="theta",
+        )
+        self.assertTrue(skip_expired_final_option_lookup(row, today, eod=True))
+        df = pd.DataFrame([row])
+        with patch("outcome_tracker.market_option_quote") as quote:
+            enrich_expiry_option_premiums(df.copy(), hist_cache={}, cache={})
+            enrich_market_exit_premiums(df.copy(), cache={})
+        quote.assert_not_called()
+
+    def test_eod_retries_market_intrinsic_and_estimate(self):
+        os.environ["EOD_RUN"] = "true"
+        today = datetime.now().date()
+        for source in ("market", "intrinsic", "estimate"):
+            row = _row(
+                expiry=(today - timedelta(days=2)).isoformat(),
+                expiry_premium=0.40,
+                expiry_premium_source=source,
+            )
+            self.assertFalse(
+                skip_expired_final_option_lookup(row, today, eod=True),
+                source,
+            )
+            df = pd.DataFrame([row])
+            with patch("outcome_tracker.market_option_quote", return_value=(0.55, "theta")) as quote:
+                out = enrich_expiry_option_premiums(df, hist_cache={}, cache={})
+            quote.assert_called()
+            self.assertEqual(str(out.at[0, "expiry_premium_source"]), "theta")
+            self.assertEqual(float(out.at[0, "expiry_premium"]), 0.55)
+
+    def test_eod_stops_retry_after_3_days(self):
+        os.environ["EOD_RUN"] = "true"
+        today = datetime.now().date()
+        row = _row(
+            expiry=(today - timedelta(days=4)).isoformat(),
+            expiry_premium=0.40,
+            expiry_premium_source="intrinsic",
+            option_pnl_expiry_pct=-83.67,
+        )
+        self.assertTrue(skip_expired_final_option_lookup(row, today, eod=True))
+        df = pd.DataFrame([row])
+        with patch("outcome_tracker.market_option_quote") as quote:
+            out = enrich_expiry_option_premiums(df, hist_cache={}, cache={})
+        quote.assert_not_called()
+        self.assertEqual(str(out.at[0, "expiry_theta_refresh"]), "stopped")
+        self.assertEqual(str(out.at[0, "expiry_premium_source"]), "intrinsic")
+        self.assertEqual(float(out.at[0, "expiry_premium"]), 0.40)
+        self.assertEqual(float(out.at[0, "option_pnl_expiry_pct"]), -83.67)
+        self.assertEqual(str(out.at[0, "status"]), "tp1_hit")
+        self.assertEqual(len(out), 1)
+
+        with patch("outcome_tracker.market_option_quote") as quote2:
+            again = enrich_expiry_option_premiums(out, hist_cache={}, cache={})
+        quote2.assert_not_called()
+        self.assertEqual(str(again.at[0, "expiry_theta_refresh"]), "stopped")
+
+
 if __name__ == "__main__":
     unittest.main()
