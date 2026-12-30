@@ -1,14 +1,9 @@
 name: Experimental Stage Pipeline (SPUS + Yahoo)
 
+# Clock is cron-job.org workflow_dispatch, not GitHub schedule.
+# Jobs: trading pipeline 3,18,33,48 9-15 * * 1-5 and close 3 16 * * 1-5
+# (America/New_York, Monday-Friday). Each dispatch uses ref main and no force.
 on:
-  schedule:
-    # Same America/New_York cadence as run_screener.yml (DST-aware).
-    - cron: '3-58/5 9 * * 1-5'
-      timezone: America/New_York
-    - cron: '3-58/15 10-15 * * 1-5'
-      timezone: America/New_York
-    - cron: '3 16 * * 1-5'
-      timezone: America/New_York
   workflow_dispatch:
     inputs:
       force:

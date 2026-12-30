@@ -108,6 +108,8 @@ class TestForceDispatchBypass(unittest.TestCase):
 
     def test_force_true_is_the_only_bypass(self):
         holiday = ny(2027, 1, 1, 10, 0)
+        session = ny(2026, 12, 23, 10, 0)
+        after_close = ny(2026, 12, 23, 18, 0)
         self.assertFalse(gate.should_run("full_scan", holiday))
 
         def dispatch_would_run(force: bool, kind: str, when: datetime) -> bool:
@@ -119,17 +121,32 @@ class TestForceDispatchBypass(unittest.TestCase):
         self.assertTrue(dispatch_would_run(True, "full_scan", holiday))
         self.assertFalse(dispatch_would_run(False, "full_scan", holiday))
         self.assertFalse(gate.should_run("full_scan", holiday))
+        # workflow_dispatch without force still follows the NYSE session.
+        self.assertTrue(dispatch_would_run(False, "full_scan", session))
+        self.assertFalse(dispatch_would_run(False, "full_scan", after_close))
+        self.assertTrue(dispatch_would_run(True, "full_scan", after_close))
 
 
-class TestPrebreakoutGithubSchedule(unittest.TestCase):
-    def test_prebreakout_cron_is_new_york_until_close(self):
-        yml = workflow_text("run_stock_prebreakout.yml")
-        self.assertIn("timezone: America/New_York", yml)
-        self.assertIn("cron: '*/15 8-15 * * 1-5'", yml)
-        self.assertIn("cron: '0 16 * * 1-5'", yml)
-        self.assertNotIn("cron: '*/15 8-15 * * 1-5'\n  workflow_dispatch:", yml)
+CLOCK_WORKFLOWS = (
+    "run_screener.yml",
+    "price_update.yml",
+    "run_stock_prebreakout.yml",
+    "eod_outcome.yml",
+    "run_stage_pipeline.yml",
+)
 
-    def test_screener_and_price_are_dispatch_only(self):
+
+class TestCronJobOrgDispatchOnly(unittest.TestCase):
+    def test_clock_workflows_have_no_github_schedule(self):
+        for name in CLOCK_WORKFLOWS:
+            yml = workflow_text(name)
+            self.assertNotIn("schedule:", yml, msg=name)
+            self.assertNotIn("cron:", yml, msg=name)
+            self.assertIn("workflow_dispatch:", yml, msg=name)
+            self.assertIn("force:", yml, msg=name)
+            self.assertIn("cron-job.org", yml, msg=name)
+
+    def test_screener_and_price_stay_dispatch_only(self):
         screener = workflow_text("run_screener.yml")
         price = workflow_text("price_update.yml")
         self.assertNotIn("schedule:", screener)
@@ -143,19 +160,69 @@ class TestPrebreakoutGithubSchedule(unittest.TestCase):
         self.assertNotIn("every 15m", screener)
         self.assertNotIn("Every 5 min", price)
 
-    def test_github_schedules_kept_on_prebreakout_and_eod(self):
-        pre = workflow_text("run_stock_prebreakout.yml")
-        self.assertIn("schedule:", pre)
-        self.assertIn("cron: '*/15 8-15 * * 1-5'", pre)
-        self.assertIn("cron: '0 16 * * 1-5'", pre)
-        eod = workflow_text("eod_outcome.yml")
-        self.assertIn("cron: '30 16 * * 1-5'", eod)
-        self.assertIn("cron: '30 17 * * 1-5'", eod)
+    def test_dispatch_without_force_still_runs_session_gate(self):
+        for name, kind in LEGACY_WORKFLOWS.items():
+            yml = workflow_text(name)
+            self.assertIn(
+                f"python .github/scripts/ny_schedule_gate.py --kind {kind}",
+                yml,
+                msg=name,
+            )
+            self.assertIn('inputs.force }}" = "true"', yml, msg=name)
+            self.assertNotIn(
+                'if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then',
+                yml,
+                msg=name,
+            )
+        stage = workflow_text("run_stage_pipeline.yml")
+        self.assertIn("python -m stage_pipeline.session_gate", stage)
+        self.assertIn('inputs.force }}" = "true"', stage)
+        self.assertNotIn(
+            'if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then',
+            stage,
+        )
 
-    def test_stage_pipeline_workflow_untouched_by_this_gate(self):
+    def test_dispatch_without_force_runs_in_session_and_skips_outside(self):
+        def dispatch_would_run(force: bool, kind: str, when: datetime) -> bool:
+            if force:
+                return True
+            return gate.should_run(kind, when)
+
+        self.assertTrue(dispatch_would_run(False, "full_scan", ny(2026, 12, 23, 9, 0)))
+        self.assertTrue(dispatch_would_run(False, "price_update", ny(2026, 12, 23, 10, 14)))
+        self.assertTrue(dispatch_would_run(False, "prebreakout", ny(2026, 12, 23, 8, 4)))
+        self.assertTrue(dispatch_would_run(False, "eod", ny(2026, 12, 23, 16, 30)))
+        self.assertFalse(dispatch_would_run(False, "full_scan", ny(2026, 12, 23, 18, 0)))
+        self.assertFalse(dispatch_would_run(False, "price_update", ny(2026, 12, 23, 9, 30)))
+        self.assertFalse(dispatch_would_run(False, "prebreakout", ny(2026, 12, 23, 7, 59)))
+        self.assertFalse(dispatch_would_run(False, "eod", ny(2026, 12, 23, 16, 0)))
+
+    def test_stage_pipeline_workflow_keeps_its_own_session_gate(self):
         yml = workflow_text("run_stage_pipeline.yml")
         self.assertIn("python -m stage_pipeline.session_gate", yml)
         self.assertNotIn("ny_schedule_gate.py", yml)
+
+    def test_scheduling_doc_lists_live_cron_job_org_jobs(self):
+        doc = (ROOT / "docs" / "SCHEDULING.md").read_text(encoding="utf-8")
+        self.assertIn("cron-job.org", doc)
+        self.assertIn("America/New_York", doc)
+        self.assertIn("2027-03-24", doc)
+        self.assertIn("workflow_dispatch", doc)
+        self.assertIn("`main`", doc)
+        for job, filename, cron in (
+            ("Screener - 9am", "run_screener.yml", "0,15,30,45 9 * * 1-5"),
+            ("Screener - day", "run_screener.yml", "0,30 10-15 * * 1-5"),
+            ("Screener - close", "run_screener.yml", "0 16 * * 1-5"),
+            ("Price update", "price_update.yml", "14,44 10-15 * * 1-5"),
+            ("Pre-Breakout", "run_stock_prebreakout.yml", "4,19,34,49 8-15 * * 1-5"),
+            ("Pre-Breakout - close", "run_stock_prebreakout.yml", "4 16 * * 1-5"),
+            ("EOD", "eod_outcome.yml", "30 16,17 * * 1-5"),
+            ("trading pipeline", "run_stage_pipeline.yml", "3,18,33,48 9-15 * * 1-5"),
+            ("Stage pipeline - close", "run_stage_pipeline.yml", "3 16 * * 1-5"),
+        ):
+            self.assertIn(job, doc)
+            self.assertIn(filename, doc)
+            self.assertIn(cron, doc)
 
     def test_prebreakout_has_own_concurrency_group(self):
         pre = workflow_text("run_stock_prebreakout.yml")

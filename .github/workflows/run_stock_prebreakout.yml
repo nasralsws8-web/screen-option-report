@@ -1,13 +1,9 @@
 name: Stock Pre-Breakout Scan
 
+# Clock is cron-job.org workflow_dispatch, not GitHub schedule.
+# Jobs: 4,19,34,49 8-15 * * 1-5 and close 4 16 * * 1-5
+# (America/New_York, Monday-Friday). Gate allows 08:00 through that day's close + 10 minutes.
 on:
-  schedule:
-    # Premarket through the cash close, America/New_York (DST-aware).
-    # Gate allows 08:00 through that day's close + 10 minutes.
-    - cron: '*/15 8-15 * * 1-5'
-      timezone: America/New_York
-    - cron: '0 16 * * 1-5'
-      timezone: America/New_York
   workflow_dispatch:
     inputs:
       force:
