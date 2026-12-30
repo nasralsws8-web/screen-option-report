@@ -1,15 +1,9 @@
-name: Options Screener Full Scan (every 15m market hours)
+name: Options Screener Full Scan (cron-job.org)
 
+# Clock is cron-job.org workflow_dispatch, not GitHub schedule.
+# GitHub schedule starts at unpredictable times and can collide on repo-csv-writes.
+# Approved America/New_York times: 09:00/15/30/45, then every 30m from 10:00 through 16:00.
 on:
-  schedule:
-    # Native America/New_York cron (DST-aware since Mar 2026). Cadence only —
-    # optional soft gate checks session hours with late tolerance (never minute%N).
-    - cron: '*/5 9 * * 1-5'
-      timezone: America/New_York
-    - cron: '*/15 10-15 * * 1-5'
-      timezone: America/New_York
-    - cron: '0 16 * * 1-5'
-      timezone: America/New_York
   workflow_dispatch:
     inputs:
       force:

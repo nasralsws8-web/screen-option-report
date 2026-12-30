@@ -129,14 +129,25 @@ class TestPrebreakoutGithubSchedule(unittest.TestCase):
         self.assertIn("cron: '0 16 * * 1-5'", yml)
         self.assertNotIn("cron: '*/15 8-15 * * 1-5'\n  workflow_dispatch:", yml)
 
-    def test_backup_crons_kept_on_other_legacy_workflows(self):
+    def test_screener_and_price_are_dispatch_only(self):
         screener = workflow_text("run_screener.yml")
-        self.assertIn("cron: '*/5 9 * * 1-5'", screener)
-        self.assertIn("cron: '*/15 10-15 * * 1-5'", screener)
-        self.assertIn("cron: '0 16 * * 1-5'", screener)
         price = workflow_text("price_update.yml")
-        self.assertIn("cron: '*/5 10-15 * * 1-5'", price)
-        self.assertIn("cron: '0 16 * * 1-5'", price)
+        self.assertNotIn("schedule:", screener)
+        self.assertNotIn("schedule:", price)
+        self.assertNotIn("cron:", screener)
+        self.assertNotIn("cron:", price)
+        self.assertIn("workflow_dispatch:", screener)
+        self.assertIn("workflow_dispatch:", price)
+        self.assertIn("cron-job.org", screener)
+        self.assertIn("cron-job.org", price)
+        self.assertNotIn("every 15m", screener)
+        self.assertNotIn("Every 5 min", price)
+
+    def test_github_schedules_kept_on_prebreakout_and_eod(self):
+        pre = workflow_text("run_stock_prebreakout.yml")
+        self.assertIn("schedule:", pre)
+        self.assertIn("cron: '*/15 8-15 * * 1-5'", pre)
+        self.assertIn("cron: '0 16 * * 1-5'", pre)
         eod = workflow_text("eod_outcome.yml")
         self.assertIn("cron: '30 16 * * 1-5'", eod)
         self.assertIn("cron: '30 17 * * 1-5'", eod)
