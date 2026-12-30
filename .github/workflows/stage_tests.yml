@@ -42,4 +42,5 @@ jobs:
             tests.test_session_bars_and_follow_up \
             tests.test_pipeline_orchestrator \
             tests.test_tracking \
+            tests.test_outcome_expired_skip \
             -v
