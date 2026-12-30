@@ -153,6 +153,42 @@ class TestEodThetaRefresh(unittest.TestCase):
             self.assertEqual(str(out.at[0, "expiry_premium_source"]), "theta")
             self.assertEqual(float(out.at[0, "expiry_premium"]), 0.55)
 
+    def test_eod_failed_retry_keeps_recorded_result(self):
+        os.environ["EOD_RUN"] = "true"
+        today = datetime.now().date()
+        expiry = today - timedelta(days=2)
+        row = _row(
+            expiry=expiry.isoformat(),
+            expiry_premium=0.40,
+            expiry_premium_source="market",
+            option_pnl_expiry_pct=-83.67,
+        )
+        df = pd.DataFrame([row])
+        hist = pd.DataFrame({"Close": [505.0]}, index=pd.to_datetime([expiry.isoformat()]))
+        with patch("outcome_tracker.market_option_quote", return_value=(None, "")) as quote:
+            out = enrich_expiry_option_premiums(df, hist_cache={"SPY": hist}, cache={})
+        quote.assert_called()
+        self.assertEqual(str(out.at[0, "expiry_premium_source"]), "market")
+        self.assertEqual(float(out.at[0, "expiry_premium"]), 0.40)
+        self.assertEqual(float(out.at[0, "option_pnl_expiry_pct"]), -83.67)
+        self.assertEqual(str(out.at[0, "status"]), "tp1_hit")
+        self.assertFalse(skip_expired_final_option_lookup(out.iloc[0], today, eod=True))
+
+    def test_eod_still_retries_on_day_3(self):
+        os.environ["EOD_RUN"] = "true"
+        today = datetime.now().date()
+        row = _row(
+            expiry=(today - timedelta(days=3)).isoformat(),
+            expiry_premium=0.40,
+            expiry_premium_source="estimate",
+        )
+        self.assertFalse(skip_expired_final_option_lookup(row, today, eod=True))
+        df = pd.DataFrame([row])
+        with patch("outcome_tracker.market_option_quote", return_value=(0.55, "theta")) as quote:
+            out = enrich_expiry_option_premiums(df, hist_cache={}, cache={})
+        quote.assert_called()
+        self.assertEqual(str(out.at[0, "expiry_premium_source"]), "theta")
+
     def test_eod_stops_retry_after_3_days(self):
         os.environ["EOD_RUN"] = "true"
         today = datetime.now().date()

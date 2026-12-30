@@ -1908,6 +1908,11 @@ def enrich_expiry_option_premiums(outcomes_df, hist_cache=None, cache=None):
                 yahoo_n += 1
             continue
 
+        # إعادة EOD: إن فشل السعر والسعر السابق مسجّل، أبقِ النتيجة ولا تستبدلها بذاتي/تقدير
+        if expiry_reached(today, expiry_d) and has_recorded_final_expiry_result(row):
+            fail_n += 1
+            continue
+
         if stock_asof is None or stock_asof <= 0:
             fail_n += 1
             _mark_expired_lookup_unavailable(outcomes_df, idx, today, expiry_d)
