@@ -33,17 +33,16 @@ if str(SIGNAL_DIR) not in sys.path:
 
 from contract.select import select_contract  # noqa: E402
 from recommendation.build import RecommendationError, build_recommendation  # noqa: E402
+from recommendation.dedup import skip_new_recommendation_reason  # noqa: E402
 from recommendation.sharia import inactive_reason as stage3_inactive_reason  # noqa: E402
 from recommendation.sharia import trading_is_active  # noqa: E402
 from tracking.log import log_recommendation  # noqa: E402
+from tracking.open_recs import open_recommendation_symbols  # noqa: E402
 
 from live_stage1 import build_live_stage1_signal  # noqa: E402
 from spus import MIN_EQUITY_TICKERS, load_spus_snapshot  # noqa: E402
 
-from stage_pipeline.follow_up import (  # noqa: E402
-    follow_up_open_recommendations,
-    open_keys_by_symbol_direction,
-)
+from stage_pipeline.follow_up import follow_up_open_recommendations  # noqa: E402
 from stage_pipeline.nyse_calendar import (  # noqa: E402
     in_recommendation_window,
     should_run_follow_up,
@@ -177,7 +176,7 @@ def run_pipeline(
     elif follow_up and not should_run_follow_up(when):
         summary["follow_up"] = {"skipped": "non_trading_day"}
 
-    open_keys = open_keys_by_symbol_direction(
+    open_symbols = open_recommendation_symbols(
         Path(tracking_path), Path(recommendation_path)
     )
 
@@ -226,11 +225,12 @@ def run_pipeline(
             skip_reason = "outside_recommendation_window"
         elif stock_age is not None and float(stock_age) > MAX_STOCK_QUOTE_AGE_MINUTES:
             skip_reason = "stock_quote_stale"
-        elif signal.get("signal") in ("long", "short") and (
-            sym,
-            str(signal.get("signal")),
-        ) in open_keys:
-            skip_reason = "open_recommendation_exists"
+        else:
+            skip_reason = skip_new_recommendation_reason(
+                symbol=sym,
+                signal=signal.get("signal"),
+                open_symbols=open_symbols,
+            )
 
         if skip_reason:
             symbol_report["skip_new_recommendation"] = skip_reason
@@ -305,7 +305,7 @@ def run_pipeline(
             _append_jsonl(recommendation_path, rec_dict)
             summary["counts"]["recommendations"] += 1
             symbol_report["recommendation"] = True
-            open_keys.add((sym, str(rec.signal)))
+            open_symbols.add(sym)
 
             row = log_recommendation(
                 str(tracking_path),
