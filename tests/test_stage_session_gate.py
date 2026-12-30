@@ -39,6 +39,16 @@ class StageSessionGateTest(unittest.TestCase):
         utc = datetime(2026, 12, 24, 20, 48, tzinfo=ZoneInfo("UTC"))  # 15:48 ET
         self.assertFalse(should_run(utc))
 
+    def test_dispatch_without_force_runs_in_session_and_skips_outside(self):
+        def dispatch_would_run(force: bool, when: datetime) -> bool:
+            if force:
+                return True
+            return should_run(when)
+
+        self.assertTrue(dispatch_would_run(False, ny(2026, 12, 23, 10, 3)))
+        self.assertFalse(dispatch_would_run(False, ny(2026, 12, 23, 16, 30)))
+        self.assertTrue(dispatch_would_run(True, ny(2026, 12, 23, 16, 30)))
+
 
 if __name__ == "__main__":
     unittest.main()
