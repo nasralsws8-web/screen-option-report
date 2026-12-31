@@ -299,6 +299,22 @@ class TestEodThetaRefresh(unittest.TestCase):
             or out.at[0, "expiry_premium_source"] in ("", None)
         )
 
+    def test_eod_skips_old_intrinsic_exit(self):
+        os.environ["EOD_RUN"] = "true"
+        today = datetime.now().date()
+        row = _row(
+            exit_date=(today - timedelta(days=4)).isoformat(),
+            exit_premium=0.40,
+            exit_premium_source="intrinsic",
+            option_pnl_pct=-83.67,
+        )
+        df = pd.DataFrame([row])
+        with patch("outcome_tracker.market_option_quote") as quote:
+            out = enrich_market_exit_premiums(df, cache={})
+        quote.assert_not_called()
+        self.assertEqual(float(out.at[0, "exit_premium"]), 0.40)
+        self.assertEqual(str(out.at[0, "exit_premium_source"]), "intrinsic")
+
     def test_eod_marks_unavailable_after_3_day_window(self):
         os.environ["EOD_RUN"] = "true"
         today = datetime.now().date()

@@ -204,6 +204,24 @@ def eod_theta_refresh_window_open(today, expiry_date) -> bool:
     return (today - expiry_date).days <= EOD_THETA_REFRESH_DAYS
 
 
+def skip_eod_recorded_exit_lookup(row, today) -> bool:
+    """
+    في EOD: تخطّي سعر خروج مسجّل إذا مصدره theta، أو توقفت إعادة ثيتا،
+    أو مرّ أكثر من 3 أيام بعد exit_date. سعر الخروج الناقص لا يُتخطى.
+    """
+    if not has_recorded_exit_price(row) or today is None:
+        return False
+    src = str(row.get("exit_premium_source") or "").strip().lower()
+    if src == "theta":
+        return True
+    if _theta_refresh_stopped(row):
+        return True
+    exit_d = parse_date(row.get("exit_date"))
+    if exit_d is None:
+        return False
+    return (today - exit_d).days > EOD_THETA_REFRESH_DAYS
+
+
 def skip_expired_final_option_lookup(row, today, eod=None) -> bool:
     """
     أثناء الجلسة: تخطّي عقد منتهٍ ونتيجته مسجّلة.
@@ -1756,12 +1774,8 @@ def enrich_market_exit_premiums(outcomes_df, cache=None):
         if has_recorded_exit_price(row) and not is_eod_run():
             skip_n += 1
             continue
-        # إغلاق EOD ثانٍ يكمل المتبقي — لا نعيد صفوف ثيتا المكتملة
-        if (
-            is_eod_run()
-            and str(row.get("exit_premium_source") or "").strip().lower() == "theta"
-            and keep_trusted_exit(row)
-        ):
+        # EOD: ثيتا نهائية، أو توقفت الإعادة، أو مرّ أكثر من 3 أيام بعد الخروج
+        if is_eod_run() and skip_eod_recorded_exit_lookup(row, today):
             skip_n += 1
             continue
 

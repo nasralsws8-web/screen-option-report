@@ -2,7 +2,7 @@
 
 import os
 import unittest
-from datetime import date
+from datetime import date, datetime
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
@@ -145,7 +145,7 @@ class TestEnrichTagsTheta(unittest.TestCase):
             "entry_stock": 770,
             "tp1_stock": 772,
             "stop_stock": 766,
-            "exit_date": "2026-08-14",
+            "exit_date": datetime.now().date().isoformat(),
             "premium": 2.45,
             "exit_premium": 0.12,
             "exit_premium_source": "market",
