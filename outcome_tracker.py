@@ -24,7 +24,7 @@ exit_premium_source = theta | market | intrinsic | estimate
   mae_pct         = أقصى تراجع معاكس % من Entry أثناء المسك (Max Adverse)
   hold_expiry_pct = حركة السهم % لو انمسك من Entry حتى إغلاق يوم الانتهاء
   expiry_premium  = سعر العقد عند/قرب يوم الانتهاء (حتى لو أُغلقت الصفقة عند TP/Stop)
-  expiry_premium_source = theta | market | intrinsic | estimate
+  expiry_premium_source = theta | market | intrinsic | estimate | unavailable
   option_pnl_expiry_pct = P&L العقد % لو انمسك من premium الدخول حتى الانتهاء
   exit_date       = تاريخ إغلاق الصفقة المدارة (TP/Stop/Expiry)
 """
@@ -69,6 +69,7 @@ OUTCOMES_COLS = [
     "days_to_entry", "days_held",
     "mfe_pct", "mae_pct", "hold_expiry_pct",
     "expiry_premium", "expiry_premium_source", "option_pnl_expiry_pct",
+    "expiry_theta_refresh",  # stopped = EOD توقف عن إعادة ثيتا بعد 3 أيام
     "data_quality",       # reliable | partial | unreliable | open
     "data_quality_note",
 ]
@@ -144,6 +145,112 @@ def expiry_reached(today, expiry_date, eod=None):
     if eod:
         return today >= expiry_date
     return today > expiry_date
+
+
+def _numeric_filled(val) -> bool:
+    if val is None or val == "":
+        return False
+    try:
+        if isinstance(val, float) and math.isnan(val):
+            return False
+        f = float(val)
+        return f == f
+    except (TypeError, ValueError):
+        return False
+
+
+def has_recorded_final_expiry_result(row) -> bool:
+    """نتيجة نهائية مسجّلة: الحالة ليست open، وسعر الانتهاء محفوظ أو المصدر unavailable."""
+    status = str((row.get("status") if row is not None else "") or "").strip().lower()
+    if status in ("", "open", "nan", "none"):
+        return False
+    src = str((row.get("expiry_premium_source") if row is not None else "") or "").strip().lower()
+    if src == "unavailable":
+        return True
+    return _numeric_filled(row.get("expiry_premium") if row is not None else None)
+
+
+def has_recorded_exit_price(row) -> bool:
+    """سعر الخروج مسجّل فقط إذا وُجد exit_premium ومصدره."""
+    if row is None:
+        return False
+    if not _numeric_filled(row.get("exit_premium")):
+        return False
+    src = str(row.get("exit_premium_source") or "").strip().lower()
+    return src not in ("", "nan", "none")
+
+
+EOD_THETA_REFRESH_DAYS = 3
+EOD_THETA_REFRESH_STOPPED = "stopped"
+EOD_RETRY_SOURCES = ("market", "intrinsic", "estimate")
+
+
+def _expiry_source(row) -> str:
+    if row is None:
+        return ""
+    return str(row.get("expiry_premium_source") or "").strip().lower()
+
+
+def _theta_refresh_stopped(row) -> bool:
+    if row is None:
+        return False
+    return str(row.get("expiry_theta_refresh") or "").strip().lower() == EOD_THETA_REFRESH_STOPPED
+
+
+def eod_theta_refresh_window_open(today, expiry_date) -> bool:
+    """إعادة ثيتا في EOD ما دام لم يمر أكثر من 3 أيام بعد تاريخ الانتهاء."""
+    if today is None or expiry_date is None:
+        return False
+    return (today - expiry_date).days <= EOD_THETA_REFRESH_DAYS
+
+
+def skip_expired_final_option_lookup(row, today, eod=None) -> bool:
+    """
+    أثناء الجلسة: تخطّي عقد منتهٍ ونتيجته مسجّلة.
+    في EOD: التخطي فقط إذا expiry_premium_source=theta، أو unavailable،
+    أو توقفت إعادة ثيتا. market/intrinsic/estimate تُعاد خلال 3 أيام.
+    عقد ينتهي اليوم لا يُتخطى قبل expiry_reached.
+    الصف المفتوح لا يُتخطى حتى لو مرّ تاريخ الانتهاء.
+    """
+    if row is None or today is None:
+        return False
+    if eod is None:
+        eod = is_eod_run()
+    expiry_date = parse_date(row.get("expiry"))
+    if not expiry_reached(today, expiry_date, eod=eod):
+        return False
+    status = str(row.get("status") or "").strip().lower()
+    if status in ("", "open", "nan", "none"):
+        return False
+    if not eod:
+        return has_recorded_final_expiry_result(row)
+
+    src = _expiry_source(row)
+    if src == "theta":
+        return True
+    if src == "unavailable":
+        return True
+    if _theta_refresh_stopped(row):
+        return True
+    if src in EOD_RETRY_SOURCES and has_recorded_final_expiry_result(row):
+        return not eod_theta_refresh_window_open(today, expiry_date)
+    return has_recorded_final_expiry_result(row)
+
+
+def mark_eod_theta_refresh_stopped(outcomes_df, idx, today):
+    """بعد 3 أيام بلا ثيتا: سجّل التوقف واترك السعر والمصدر كما هما."""
+    if outcomes_df is None or "expiry_theta_refresh" not in outcomes_df.columns:
+        if outcomes_df is not None:
+            outcomes_df["expiry_theta_refresh"] = None
+    row = outcomes_df.loc[idx]
+    expiry_date = parse_date(row.get("expiry"))
+    src = _expiry_source(row)
+    if src not in EOD_RETRY_SOURCES:
+        return False
+    if eod_theta_refresh_window_open(today, expiry_date):
+        return False
+    outcomes_df.at[idx, "expiry_theta_refresh"] = EOD_THETA_REFRESH_STOPPED
+    return True
 
 
 def valid_target(price):
@@ -1052,6 +1159,7 @@ def load_outcomes():
     STR_COLS = [
         "date", "ticker", "direction", "expiry",
         "entry_hit_date", "exit_date", "status",
+        "expiry_theta_refresh",
     ]
     if os.path.exists(OUTCOMES_FILE):
         df = pd.read_csv(OUTCOMES_FILE)
@@ -1636,12 +1744,17 @@ def enrich_market_exit_premiums(outcomes_df, cache=None):
     if cache is None:
         cache = _OPTION_PRICE_CACHE
 
+    today = datetime.now().date()
     theta_n = yahoo_n = intrinsic_n = estimate_n = skip_n = fail_n = 0
     print("📥 جلب أسعار العقود الحقيقية (Theta ثم Yahoo)...")
 
     for idx, row in outcomes_df.iterrows():
         status = str(row.get("status") or "")
         if status == "open":
+            continue
+        # سعر الخروج الناقص لا يُتخطى. الجلسة تتخطى الخروج المسجّل فقط.
+        if has_recorded_exit_price(row) and not is_eod_run():
+            skip_n += 1
             continue
         # إغلاق EOD ثانٍ يكمل المتبقي — لا نعيد صفوف ثيتا المكتملة
         if (
@@ -1732,7 +1845,7 @@ def enrich_expiry_option_premiums(outcomes_df, hist_cache=None, cache=None):
     if outcomes_df is None or outcomes_df.empty:
         return outcomes_df
 
-    for col in ("expiry_premium", "expiry_premium_source", "option_pnl_expiry_pct"):
+    for col in ("expiry_premium", "expiry_premium_source", "option_pnl_expiry_pct", "expiry_theta_refresh"):
         if col not in outcomes_df.columns:
             outcomes_df[col] = None
 
@@ -1742,13 +1855,20 @@ def enrich_expiry_option_premiums(outcomes_df, hist_cache=None, cache=None):
         hist_cache = {}
 
     today = datetime.now().date()
-    theta_n = yahoo_n = intrinsic_n = estimate_n = skip_n = fail_n = 0
+    theta_n = yahoo_n = intrinsic_n = estimate_n = skip_n = fail_n = unavailable_n = 0
     print("📥 متابعة أسعار العقود حتى الانتهاء (Theta ثم Yahoo)...")
 
     for idx, row in outcomes_df.iterrows():
         expiry_d = parse_date(row.get("expiry"))
         if expiry_d is None:
             fail_n += 1
+            continue
+
+        # جلسة: نتيجة مسجّلة. EOD: ثيتا نهائية، أو توقفت إعادة المحاولة بعد 3 أيام
+        if skip_expired_final_option_lookup(row, today):
+            if is_eod_run():
+                mark_eod_theta_refresh_stopped(outcomes_df, idx, today)
+            skip_n += 1
             continue
 
         # لا نحدّث قبل يوم التوصية / بدون بيانات عقد
@@ -1791,17 +1911,35 @@ def enrich_expiry_option_premiums(outcomes_df, hist_cache=None, cache=None):
                 outcomes_df.at[idx, "option_pnl_expiry_pct"] = round((mkt - prem) / prem * 100, 2)
             if src_label == "theta":
                 theta_n += 1
+                outcomes_df.at[idx, "expiry_theta_refresh"] = ""
             else:
                 yahoo_n += 1
             continue
 
+        # إعادة EOD: إن فشل السعر والسعر السابق مسجّل، أبقِ النتيجة ولا تستبدلها بذاتي/تقدير
+        if expiry_reached(today, expiry_d) and has_recorded_final_expiry_result(row):
+            fail_n += 1
+            continue
+
         if stock_asof is None or stock_asof <= 0:
             fail_n += 1
+            _mark_expired_lookup_unavailable(
+                outcomes_df, idx, today, expiry_d,
+                theta_attempted=True, stock_price_missing=True,
+            )
+            if str(outcomes_df.at[idx, "expiry_premium_source"] or "").strip().lower() == "unavailable":
+                unavailable_n += 1
             continue
 
         est = calc_option_exit_price(row, stock_asof, asof)
         if est is None:
             fail_n += 1
+            _mark_expired_lookup_unavailable(
+                outcomes_df, idx, today, expiry_d,
+                theta_attempted=True, stock_price_missing=False,
+            )
+            if str(outcomes_df.at[idx, "expiry_premium_source"] or "").strip().lower() == "unavailable":
+                unavailable_n += 1
             continue
         # عند/بعد الانتهاء بدون سوق → intrinsic؛ قبلها تقدير BS
         src = "intrinsic" if expired else "estimate"
@@ -1816,9 +1954,34 @@ def enrich_expiry_option_premiums(outcomes_df, hist_cache=None, cache=None):
 
     print(
         f"✅ عقد→انتهاء: ثيتا={theta_n} | ياهو={yahoo_n} | ذاتي={intrinsic_n} | "
-        f"تقدير={estimate_n} | تخطي={skip_n} | فشل={fail_n}"
+        f"تقدير={estimate_n} | تخطي={skip_n} | فشل={fail_n} | غير متاح={unavailable_n}"
     )
     return outcomes_df
+
+
+def _mark_expired_lookup_unavailable(
+    outcomes_df, idx, today, expiry_d, theta_attempted=False, stock_price_missing=False,
+):
+    """
+    unavailable يُكتب في EOD فقط: بعد محاولة Theta، أو بعد نافذة 3 أيام.
+    أثناء الجلسة الفشل يُعدّ فقط ولا يتغيّر الصف. فشل سعر السهم المؤقت لا يُغلق الصف.
+    لا يغيّر status ولا يحذف الصف من الإحصاء.
+    """
+    if not is_eod_run():
+        return
+    status = str(outcomes_df.at[idx, "status"] or "").strip().lower()
+    if status in ("", "open"):
+        return
+    if not expiry_reached(today, expiry_d, eod=True):
+        return
+    if _numeric_filled(outcomes_df.at[idx, "expiry_premium"] if "expiry_premium" in outcomes_df.columns else None):
+        return
+    window_open = eod_theta_refresh_window_open(today, expiry_d)
+    if stock_price_missing and window_open:
+        return
+    if not theta_attempted and window_open:
+        return
+    outcomes_df.at[idx, "expiry_premium_source"] = "unavailable"
 
 
 def apply_data_quality(outcomes_df):

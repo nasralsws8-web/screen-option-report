@@ -26,6 +26,9 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Install outcome-tracker test dependencies
+        run: pip install pandas scipy yfinance
+
       - name: Run contract tests
         run: python -m unittest discover -s contract/tests -v
 
@@ -42,4 +45,5 @@ jobs:
             tests.test_session_bars_and_follow_up \
             tests.test_pipeline_orchestrator \
             tests.test_tracking \
+            tests.test_outcome_expired_skip \
             -v
